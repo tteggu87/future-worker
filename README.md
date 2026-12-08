@@ -26,7 +26,7 @@
 
 ---
 
-**Future Worker**는 Gemini 웹(`Custom apps`)에서 로컬 프로젝트의 코드를 탐색·분석·편집하고, 검증 명령을 실행하며, Playwright/스크립트 기반 화면 검사 결과를 **Google Drive**에 자동 게시할 수 있게 해주는 로컬 MCP 서버입니다.
+**Future Worker**는 Gemini 웹(`Custom apps`)에서 로컬 프로젝트의 코드를 탐색·분석·편집하고, 검증 명령을 실행하며, Google Drive를 연동해 실제 렌더링 화면을 이미지로 직접 분석하는 **Visual QA**까지 수행할 수 있는 로컬 MCP 서버입니다.
 
 복잡한 프록시 설정 없이 **Tailscale Funnel**로 1분 만에 HTTPS 종단점을 열 수 있으며, 모든 파일 접근·수정·명령 실행은 명시적인 권한 단계와 SHA-256 사전 검증, 롤백 체크포인트로 보호됩니다.
 

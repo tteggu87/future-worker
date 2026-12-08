@@ -26,7 +26,7 @@
 
 ---
 
-**Future Worker** connects Gemini web (`Custom apps`) to your local repositories with strict, operator-controlled boundaries. Explore codebases, apply verified multi-file patches, roll back edits via checkpoints, run allowlisted or full shell commands, and publish Visual QA captures directly to private **Google Drive**.
+**Future Worker** connects Gemini web (`Custom apps`) to your local repositories with strict, operator-controlled boundaries. Explore codebases, apply verified multi-file patches, roll back edits via checkpoints, run allowlisted or full shell commands, and perform **Visual QA** by analyzing real rendered screenshots through Google Drive.
 
 ```mermaid
 flowchart LR
