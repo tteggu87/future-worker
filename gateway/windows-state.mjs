@@ -10,14 +10,14 @@ const DEVICE_NAME = /^(?:con|prn|aux|nul|conin\$|conout\$|com[1-9¹²³]|lpt[1-9
 const ACL_ERRORS = {
   40: "Private state must be a direct child of the Windows account's LocalAppData directory.",
   41: "LocalAppData must be on local NTFS and cannot be a reparse point.",
-  42: "The Windows access token must default to the account or SYSTEM as owner. Run Future Worker as your normal Windows user.",
+  42: "The Windows access token has an unexpected default owner. Run Future Worker as your normal Windows user.",
   43: "Windows could not create the protected private state directory.",
   44: "The private state root does not exist.",
   45: "Windows could not inspect the private state directory or its security descriptor.",
   46: "Private state contains too many entries.",
   47: "Private state contains a reparse point.",
   48: "The private state root must be a directory.",
-  49: "An entry is owned by an account other than the Windows user or SYSTEM.",
+  49: "A state entry has an unexpected Windows owner.",
   50: "The private state root must have a protected DACL.",
   51: "The ACL is missing or contains a rule other than an allow rule for the Windows user or SYSTEM.",
   52: "An entry is missing full access for the Windows user or does not inherit that access to future files and subdirectories.",
@@ -43,12 +43,15 @@ try {
   $stage = 42
   $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
   $user = $identity.User
-  $system = [Security.Principal.SecurityIdentifier]::new('S-1-5-18')
-  if ($identity.Owner.Value -ne $user.Value -and $identity.Owner.Value -ne $system.Value) {
+  $account = $user.Value
+  $services = 'S-1-5-18'
+  # Elevated tokens may give newly created descendants the built-in Administrators
+  # owner. Local administrators can already take ownership. The state root still
+  # names the account explicitly, and the DACL below never grants Administrators.
+  $administrators = 'S-1-5-32-544'
+  if ($identity.Owner.Value -ne $account -and $identity.Owner.Value -ne $services -and $identity.Owner.Value -ne $administrators) {
     exit 42
   }
-  $account = $user.Value
-  $services = $system.Value
 
   $stage = 43
   if (![IO.Directory]::Exists($root) -and ![IO.File]::Exists($root)) {
@@ -78,7 +81,7 @@ try {
     $descriptor = [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
     if ($null -eq $descriptor.DiscretionaryAcl) { exit 51 }
     $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
-    if ($owner -ne $account -and $owner -ne $services) { exit 49 }
+    if ($owner -ne $account -and $owner -ne $services -and ($name -eq $root -or $owner -ne $administrators)) { exit 49 }
     if ($name -eq $root -and !$acl.AreAccessRulesProtected) { exit 50 }
     $userFull = $false
     foreach ($ace in $descriptor.DiscretionaryAcl) {
