@@ -1,6 +1,6 @@
 # Future Worker
 
-[English](README.md)
+[English](README.md) · [Gemini 연결](#gemini-웹에서-등록) · [사용 예시](#gemini-채팅에서-사용)
 
 Future Worker는 Gemini 웹을 내 컴퓨터의 프로젝트 폴더 하나에 연결하는 도구입니다. Gemini에서 파일을 찾아 읽고, 권한을 켜면 파일 수정, Bash 실행, 스크린샷 확인까지 할 수 있습니다.
 
@@ -26,9 +26,10 @@ git clone https://github.com/tteggu87/future-worker.git && cd future-worker
 
 ### Gemini 웹에서 등록
 
-1. Gemini 웹에서 **Settings → Connected Apps → Custom apps**를 열고, 런처에 표시된 `/mcp` 주소를 입력하세요. **Advanced features**에 표시된 OAuth 리디렉션 주소를 복사해 런처에 붙여 넣으세요. [Gemini 앱 연결 안내](https://support.google.com/gemini/answer/17209137?hl=en)
-2. 런처에 나온 **Client ID**와 **Client secret**을 Gemini에 입력하세요. 동의 화면에서 일회용 설정 키를 **10분 안에** 제출하고 **Continue to Gemini**를 누르세요.
-3. 새 채팅에서 등록한 앱을 선택하고 **“`list_workspaces`를 호출해서 연결된 프로젝트를 보여 줘.”**라고 물어보세요.
+1. **Gemini 웹**에서 **Settings → Connected Apps → Custom apps**를 여세요. **Connected Apps**가 바로 보이지 않으면 **Personal Intelligence** 아래를 확인하세요. 앱을 추가하는 칸에 런처의 **Gemini MCP URL**을 `/mcp`까지 복사해 넣으세요. [Gemini 앱 연결 안내](https://support.google.com/gemini/answer/17209137?hl=en)
+2. **Advanced features → Show more**를 열고, Gemini에 표시된 **OAuth redirect URI**를 복사하세요. 그 주소를 런처의 **Paste the Gemini redirect URI** 질문에 붙여 넣고 `Enter`를 누르세요.
+3. **런처**에 표시된 **Client ID**와 **Client secret**을 Gemini 설정의 같은 이름을 가진 칸에 넣으세요. Gemini에서 **Next**를 눌러 동의 화면으로 이동하세요.
+4. 제목이 **Authorize Future Worker**인 화면에서 런처에 나온 **One-time setup key**를 입력하세요. 키를 받은 뒤 **10분 안에** **Authorize Gemini**를 누르고, 이어서 **Continue to Gemini**를 눌러 등록을 마치세요. 설정 키와 Client secret은 채팅에 붙여 넣지 마세요.
 
 사용하는 동안 런처를 열어 두세요. `Ctrl+C`를 누르면 Future Worker와 이 런처가 띄운 Funnel이 종료됩니다. 같은 설정으로 다시 켤 때는 리디렉션 주소를 묻는 화면에서 `Enter`를 눌러 기존 등록을 사용하세요.
 
@@ -36,6 +37,20 @@ git clone https://github.com/tteggu87/future-worker.git && cd future-worker
 
 - **포트가 이미 사용 중입니다.** Serve나 Funnel이 해당 포트를 쓰고 있으면 런처는 시작을 멈춥니다. 기존 연결을 유지하려면 다른 기기에서 `443`을 쓰세요. Funnel은 `8443`, `10000`도 지원하지만 Gemini 연결은 해당 포트에서 아직 검증하지 않았습니다. [Funnel 포트](https://tailscale.com/docs/reference/tailscale-cli/funnel#use-https-and-http-servers)
 - **Gemini에서 주소를 열 수 없습니다.** 새 Funnel 주소가 공개 DNS에 반영되기까지 최대 10분이 걸릴 수 있습니다. 런처를 켜 둔 채 다시 시도하세요. [DNS 반영 시간](https://tailscale.com/docs/features/tailscale-funnel#dns-propagation)
+
+## Gemini 채팅에서 사용
+
+런처를 켜 둔 상태에서 Gemini의 새 채팅을 열고, 입력창에 `@`를 쳐서 방금 등록한 앱을 선택하세요. 아래 예시에서 파일명과 명령은 내 프로젝트에 맞게 바꿔 쓰세요.
+
+| 해볼 작업 | Gemini에 보낼 말 | 필요한 권한 |
+| --- | --- | --- |
+| 첫 연결 확인 | `list_workspaces`를 호출해서 연결된 프로젝트 이름과 켜진 권한을 알려 줘. | `1` 이상 |
+| 파일 읽기 | 프로젝트에서 `README.md`를 찾아 읽고, 실행 방법만 정리해 줘. | `1` 이상 |
+| 파일 수정 | `README.md`를 먼저 읽고 첫 문단만 더 짧게 고쳐 줘. 수정한 부분을 보여 줘. | `2` 이상 |
+| 스크린샷 보기 | `screenshots/home.webp`를 `view_image`로 열어 줘. | `2` 이상 |
+| 로컬 빌드 | 프로젝트 폴더에서 `npm run build`를 Bash로 실행해 줘. 실패하면 오류와 관련 파일을 알려 줘. | `3` |
+
+`list_workspaces`에 선택한 프로젝트 이름이 나오면 연결된 상태입니다. 먼저 읽기 예시를 써보세요. 기존 파일을 편집할 때는 Gemini가 `read`로 파일의 현재 SHA-256을 가져온 뒤 `edit`에 넘겨야 합니다. 그 사이 파일이 바뀌었다면 다시 읽어 달라고 하세요.
 
 ## 작업 권한
 
@@ -47,7 +62,15 @@ git clone https://github.com/tteggu87/future-worker.git && cd future-worker
 
 Bash는 내 컴퓨터의 실행 계정과 같은 파일·네트워크 권한으로 동작합니다. 작업 폴더 밖에도 접근할 수 있으므로 신뢰하는 프로젝트와 클라이언트에만 켜세요. [보안 및 권한 안내](SECURITY.md)
 
-스크린샷 기능은 [Visual QA 예제](examples/visual-qa/)로 확인할 수 있습니다. 예제 폴더를 연결하고 권한 `3`을 고르세요. Gemini에서 `npm run build`와 `npm run check:visual`을 Bash로 각각 실행하세요. 결과의 `shots[].path`에서 데스크톱·모바일 이미지 경로를 꺼내 `view_image`에 넘기세요. Gemini에 이미지가 보이지 않으면 생성된 WebP 파일을 채팅에 직접 첨부하세요.
+### 화면 캡처까지 해보기
+
+1. [Visual QA 예제](examples/visual-qa/) 안내에 따라 예제 폴더에 Playwright와 Chromium을 설치하세요.
+2. 예제 폴더를 프로젝트로 연결하고 런처에서 권한 `3`을 고르세요.
+3. Gemini에서 앱을 선택한 뒤 이렇게 요청하세요.
+
+   > `npm run build`와 `npm run check:visual`을 Bash에서 순서대로 따로 실행해 줘. 결과의 `shots[].path`에 나온 데스크톱과 모바일 캡처를 `view_image`로 열고, 화면에서 발견한 문제를 알려 줘.
+
+Gemini에 이미지가 보이지 않으면 `qa-shots/`에 생성된 WebP 두 장을 채팅에 직접 첨부하세요.
 
 ## 터미널에서 연결
 
