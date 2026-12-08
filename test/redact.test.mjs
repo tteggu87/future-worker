@@ -8,6 +8,7 @@ const sample = 'example7';
 test('short credentials in prefixed token keys are detected and masked', () => {
   const examples = [
     [`CONNECTOR_TOKEN=${sample}`, `CONNECTOR_TOKEN=${mask}`],
+    [`const connector_token = "${sample}";`, `const connector_token = ${mask};`],
     [`"worker_token": "${sample}"`, `"worker_token": ${mask}`],
     [`/authorize?service_token=${sample}&continue=1`, `/authorize?service_token=${mask}&continue=1`]
   ];
@@ -20,11 +21,15 @@ test('short credentials in prefixed token keys are detected and masked', () => {
   });
 });
 
-test('token field references and public OAuth method values stay readable', () => {
+test('token field references and public OAuth methods and pagination cursors stay readable', () => {
   const examples = [
     'CONNECTOR_TOKEN=process.env.WORKER_TOKEN',
     'CONNECTOR_TOKEN=replace-me',
     '"token_endpoint_auth_method": "client_secret_post"',
+    'const token = identifier;',
+    'const connector_token = tokenValue;',
+    'const params = { pagination_token: nextCursor };',
+    '/objects?pagination_token=nextpage&limit=2',
     `PROJECT_NAME="${sample}"`
   ];
   for (const text of examples) {

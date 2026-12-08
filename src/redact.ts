@@ -2,11 +2,12 @@ const OPENAI_SECRET_PATTERN = /\bsk-[A-Za-z0-9_-]{10,}\b/g;
 const COMMON_TOKEN_PATTERN = /\b(?:sk-ant-[A-Za-z0-9_-]{10,}|gh[opsru]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|npm_[A-Za-z0-9_-]{20,})\b/g;
 const BEARER_TOKEN_PATTERN = /\b(Authorization\s*:\s*Bearer\s+)[A-Za-z0-9._~+/=-]{12,}/gi;
 const CLI_TOKEN_PATTERN = /((?:\bngrok\s+config\s+add-authtoken|\bcloudflared\s+service\s+install|--(?:token|access-token|auth-token|api[_-]?key|authtoken))(?:=|\s+))[A-Za-z0-9._~+/=-]{8,}/gi;
-const TOKEN_NAME = /(?:[A-Za-z0-9_]{1,64}_)?token/.source;
+// Cursor fields are protocol bookkeeping. Keep their short values readable.
+const PREFIXED_TOKEN_NAME = /(?!(?:(?:next_|prev(?:ious)?_)?page|pagination|continuation)_token\b)[A-Za-z0-9_]{1,64}_token/.source;
 const TOKEN_VALUE = /(?:"[^"\r\n]{8,512}"|'[^'\r\n]{8,512}'|`[^`\r\n]{8,512}`|[A-Za-z0-9_./+=-]{8,512})/.source;
-const QUERY_TOKEN_PATTERN = new RegExp(`([?&](?:${TOKEN_NAME}|api[_-]?key)=)${/[^&\s"'`<>]{8,}/.source}`, "gi");
-const TOKEN_ASSIGNMENT_PATTERN = new RegExp(String.raw`\b(${TOKEN_NAME}\s*=\s*)${TOKEN_VALUE}`, "gi");
-const TOKEN_FIELD_PATTERN = new RegExp(String.raw`(["']?\b${TOKEN_NAME}["']?\s*:\s*)${TOKEN_VALUE}`, "gi");
+const QUERY_TOKEN_PATTERN = new RegExp(`([?&](?:token|${PREFIXED_TOKEN_NAME}|api[_-]?key)=)${/[^&\s"'`<>]{8,}/.source}`, "gi");
+const TOKEN_ASSIGNMENT_PATTERN = new RegExp(String.raw`\b(${PREFIXED_TOKEN_NAME}\s*=\s*)${TOKEN_VALUE}`, "gi");
+const TOKEN_FIELD_PATTERN = new RegExp(String.raw`(["']?\b${PREFIXED_TOKEN_NAME}["']?\s*:\s*)${TOKEN_VALUE}`, "gi");
 const SECRET_ASSIGNMENT_PATTERN = /(\b[A-Za-z0-9_]{0,64}(?:API[_-]?KEY|TOKEN|SECRET|PASSWORD|PRIVATE[_-]?KEY)[A-Za-z0-9_]{0,64}\s*=\s*)(?:"[^"\r\n]{12,512}"|'[^'\r\n]{12,512}'|`[^`\r\n]{12,512}`|[A-Za-z0-9_./+=-]{20,512})/gi;
 const SECRET_FIELD_PATTERN = /(["']?[A-Za-z0-9_]{0,64}(?:API[_-]?KEY|TOKEN|SECRET|PASSWORD|PRIVATE[_-]?KEY)[A-Za-z0-9_]{0,64}["']?\s*:\s*)(?:"[^"\r\n]{12,512}"|'[^'\r\n]{12,512}'|`[^`\r\n]{12,512}`|[A-Za-z0-9_./+=-]{20,512})/gi;
 const MASK = "[REDACTED_SECRET]";
@@ -60,6 +61,11 @@ function* secretRanges(text: string): Generator<{ start: number; end: number }, 
       const prefix = match[1] ?? "";
       const value = match[0].slice(prefix.length);
       const reference = (kind === "assignment" || kind === "field") && ENV_REFERENCE.test(value);
+      if (pattern === TOKEN_ASSIGNMENT_PATTERN && /^[A-Za-z_$][\w$]*$/.test(value)) {
+        const lineStart = text.lastIndexOf("\n", index - 1) + 1;
+        // Bare identifiers in declarations are references. Quoted token literals still need masking.
+        if (/^\s*(?:export\s+)?(?:const|let|var)\s+$/.test(text.slice(lineStart, index))) continue;
+      }
       let end = index + match[0].length;
       if (kind === "field" && isPublicOAuthAuthMethod(text, index, end, prefix, value)) continue;
       if (reference || (kind !== "literal" && isExample(value))) {
