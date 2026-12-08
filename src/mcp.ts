@@ -316,7 +316,7 @@ export function createFutureWorkerServer(options: ServerOptions): McpServer {
     checkpointStore,
     visualQaAvailable: visualQaRunner
       ? (ws) => visualQaRunner.available(ws)
-      : visualQa ? () => true : undefined,
+      : visualQa ? (ws) => ws.root === options.root : undefined,
     debateCapability: options.codexDebate ? (ws) => options.codexDebate!.capability(ws) : undefined,
     codexTaskCapability: codexTasks ? (ws) => codexTasks.capability(ws) : undefined,
     validationCapability: vmJobs ? (ws) => vmJobs.workspaceValidation(ws) : undefined,

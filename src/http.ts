@@ -45,6 +45,9 @@ export async function startBackend({
   ...options
 }: StartBackendOptions) {
   const effectiveBashMode: BashMode = options.bashMode ?? (options.bashFull ? "full" : "off");
+  if (visualQaConfig && visualQaFull) {
+    throw new Error("Choose either visualQaConfig or visualQaFull, not both.");
+  }
   if (visualQaConfig && (!options.write || effectiveBashMode !== "full")) {
     throw new Error("Visual QA requires write and full Bash access.");
   }
@@ -251,10 +254,12 @@ export async function startBackend({
         listener.close(error => error ? reject(error) : resolve());
         listener.closeAllConnections();
       });
-      await Promise.all([
+      const settled = await Promise.allSettled([
         quiet, visualQa?.close(), visualQaRunner?.close(),
         vmJobs?.close(), codexDebate?.close(), codexTasks?.close(), onClose?.()
       ]);
+      const failed = settled.find((item): item is PromiseRejectedResult => item.status === "rejected");
+      if (failed) throw failed.reason;
     })()
   };
 }

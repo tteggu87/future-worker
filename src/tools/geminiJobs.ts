@@ -137,24 +137,28 @@ export function registerGeminiJobTools(
     });
   }
 
+  const sharedWaitLimit = Math.max(visualQa?.waitLimit ?? 0, jobs?.waitLimit ?? 0, tasks?.waitLimit ?? 0);
   register("get_workspace_job", {
     title: "Get Workspace Job",
     description: "Read the status and available output of a submitted workspace job.",
     annotations: READ_ONLY_ANNOTATIONS,
-    inputSchema: { workspace_id, job_id, wait_ms: visualQa ? clampedJobWait(visualQa.waitLimit) : wait_ms }
+    inputSchema: { workspace_id, job_id, wait_ms: visualQa ? clampedJobWait(sharedWaitLimit) : waitMilliseconds(sharedWaitLimit, 15_000) }
   }, async (args, signal) => {
     const workspace = workspaces.getWorkspace(args.workspace_id);
     if (visualQa && VISUAL_JOB_ID.test(args.job_id)) {
-      return visualJobResult(args.wait_ms ? await visualQa.wait(workspace, args.job_id, args.wait_ms, waitSignal(requestSignal, signal)) : visualQa.get(workspace, args.job_id));
+      const waitMs = args.wait_ms ? Math.min(args.wait_ms, visualQa.waitLimit) : 0;
+      return visualJobResult(waitMs ? await visualQa.wait(workspace, args.job_id, waitMs, waitSignal(requestSignal, signal)) : visualQa.get(workspace, args.job_id));
     }
     if (tasks && CODEX_TASK_JOB_ID.test(args.job_id)) {
-      return codexTaskResult(args.wait_ms
-        ? await tasks.wait(workspace, args.job_id, args.wait_ms, waitSignal(requestSignal, signal))
+      const waitMs = args.wait_ms ? Math.min(args.wait_ms, tasks.waitLimit) : 0;
+      return codexTaskResult(waitMs
+        ? await tasks.wait(workspace, args.job_id, waitMs, waitSignal(requestSignal, signal))
         : tasks.get(workspace, args.job_id), tasks.waitLimit);
     }
     if (!jobs) throw new CodexProError("Job was not found for this workspace.");
-    const job = args.wait_ms
-      ? await jobs.wait(workspace, args.job_id, args.wait_ms, waitSignal(requestSignal, signal))
+    const waitMs = args.wait_ms ? Math.min(args.wait_ms, jobs.waitLimit) : 0;
+    const job = waitMs
+      ? await jobs.wait(workspace, args.job_id, waitMs, waitSignal(requestSignal, signal))
       : jobs.get(workspace, args.job_id);
     return jobResult(job);
   });

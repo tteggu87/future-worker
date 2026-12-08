@@ -222,6 +222,9 @@ async function startRuntime({ values, signal }) {
     throw new Error('Visual QA runs workspace scripts. Start with --write --bash-full or choose launcher permission 3.');
   }
   const visualQaFull = Boolean(values['visual-qa-full']);
+  if (visualQaFull && values['visual-qa-config']) {
+    throw new Error('Choose either --visual-qa-config or --visual-qa-full, not both.');
+  }
   if (visualQaFull && !write) {
     throw new Error('--visual-qa-full requires explicit --write.');
   }
