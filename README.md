@@ -1,5 +1,7 @@
 # Future Worker
 
+[한국어](README.ko.md)
+
 A self-hosted Gemini connector for a local project, with optional edits, Bash, and screenshot QA.
 
 ## Install
