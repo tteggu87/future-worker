@@ -3,6 +3,7 @@ import { StringDecoder } from "node:string_decoder";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import metadata from "../package.json" with { type: "json" };
 import { runBash } from "./bashOps.js";
 import { DEFAULT_BLOCKED_GLOBS, MAX_BASH_TIMEOUT_MS, type WorkspaceConfig } from "./config.js";
 import { editTextFile, listFiles, repoTree, sha256, writeTextFile } from "./fsOps.js";
@@ -61,7 +62,7 @@ export function createFutureWorkerServer(options: ServerOptions): McpServer {
   const guard = new PathGuard(config);
   const workspaces = new WorkspaceManager(config);
   const paths = pathRedactions(config);
-  const server = new McpServer({ name: "Future Worker", version: "0.1.0" }, {
+  const server = new McpServer({ name: "Future Worker", version: metadata.version }, {
     instructions: "Use list_workspaces to find the workspace ID. Use tree, search, and read to inspect files. For edits, pass the complete SHA-256 from read. If Bash and images are granted, build the selected project and use view_image on its existing screenshot paths."
   });
 

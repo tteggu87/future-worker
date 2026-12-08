@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { access, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { realpathSync } from 'node:fs';
+import { access, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -28,9 +29,11 @@ async function withWorkspace(options, verify) {
     await writeFile(join(root, '.env'), 'blocked fixture content\n');
     await writeFile(join(root, 'pixel.png'), pixel);
     await writeFile(join(root, 'sample.webp'), webp);
-    await writeFile(join(temporary, 'outside.txt'), 'outside fixture content\n');
-    await symlink(join(temporary, 'outside.txt'), join(root, 'outside-link.txt'));
-    const canonicalRoot = await realpath(root);
+    const outside = join(temporary, 'outside');
+    await mkdir(outside);
+    await writeFile(join(outside, 'outside.txt'), 'outside fixture content\n');
+    await symlink(outside, join(root, 'outside-link'), process.platform === 'win32' ? 'junction' : 'dir');
+    const canonicalRoot = realpathSync.native(root);
     const backend = await startBackend({ root: canonicalRoot, write: false, bashFull: false, images: false, ...options });
     const endpoint = new URL(`http://127.0.0.1:${backend.port}/mcp`);
     const client = new Client({ name: 'future-worker-smoke', version: '0.1.0' });
@@ -144,7 +147,7 @@ test('writable workspace rejects stale edits and supports full Bash and image by
     assert.equal(edit.isError, undefined);
     assert.equal(await readFile(join(root, 'sample.txt'), 'utf8'), 'second sample\n');
     await assertDenied(client, 'edit', editArguments);
-    await assertDenied(client, 'edit', { ...editArguments, path: 'outside-link.txt' });
+    await assertDenied(client, 'edit', { ...editArguments, path: 'outside-link/outside.txt' });
 
     const file = { workspace_id, path: 'new.txt', content: 'new sample\n' };
     const created = await call(client, 'write', file);

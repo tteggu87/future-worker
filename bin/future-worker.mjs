@@ -6,19 +6,22 @@ import { createServer } from 'node:http';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
+import { defaultStateRoot, openPrivateState } from '../gateway/state.mjs';
 
 const defaultPort = 8798;
 const loopback = '127.0.0.1';
 const usage = `Future Worker
 
 Usage:
-  future-worker serve --workspace PATH --origin https://host
-    [--state-dir PATH] [--port PORT] [--write] [--bash-full] [--images]
-  future-worker enroll --origin https://host --redirect-uri URL [--state-dir PATH]
+  future-worker setup [--state-dir PATH]
+  future-worker serve --workspace PATH (--tailscale | --origin https://host)
+    [--funnel-port 443|8443|10000] [--state-dir PATH] [--port PORT] [--write] [--bash-full] [--images]
+  future-worker enroll (--tailscale | --origin https://host) --redirect-uri URL
+    [--funnel-port 443|8443|10000] [--state-dir PATH]
 
-The gateway listens on ${loopback}:${defaultPort} by default. Forward the HTTPS
-origin to this loopback port. Credentials are stored in ~/.future-worker by
-default. Use a new --state-dir when switching projects or permissions.`;
+The gateway listens on ${loopback}:${defaultPort} by default. Tailscale mode
+uses a foreground Funnel on a free public port. Manual mode uses your HTTPS
+proxy. Use a new --state-dir when switching projects or permissions.`;
 
 function includesPath(parent, child) {
   const relative = path.relative(parent, child);
@@ -42,8 +45,9 @@ function realPathForCreation(filename) {
   }
 }
 
-function privateStatePath(input, root) {
-  const absolute = path.resolve(input ?? path.join(homedir(), '.future-worker'));
+function openState(input, tailscale, root) {
+  const fallback = defaultStateRoot() + (tailscale ? (process.platform === 'win32' ? '-Funnel' : '-funnel') : '');
+  const absolute = path.resolve(input ?? fallback);
   if (fs.lstatSync(absolute, { throwIfNoEntry: false })?.isSymbolicLink()) {
     throw new Error('The state directory must be a real directory.');
   }
@@ -51,56 +55,35 @@ function privateStatePath(input, root) {
   if (root && (includesPath(root, real) || includesPath(real, root))) {
     throw new Error('The workspace and OAuth state directory must be separate.');
   }
-  if (root) fs.mkdirSync(real, { recursive: true, mode: 0o700 });
-  const stat = fs.lstatSync(real);
-  if (!stat.isDirectory() || stat.uid !== process.getuid() || (stat.mode & 0o077) !== 0) {
-    throw new Error('The OAuth state directory must be owned by this account and use mode 0700.');
-  }
-  return real;
+  return openPrivateState(real, { create: root !== undefined });
 }
 
-function readBinding(stateDir) {
-  const { O_RDONLY, O_NONBLOCK, O_NOFOLLOW } = fs.constants;
-  let file;
+function readBinding(state) {
   try {
-    file = fs.openSync(path.join(stateDir, 'instance.json'), O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
-    const stat = fs.fstatSync(file);
-    if (!stat.isFile() || stat.uid !== process.getuid() || (stat.mode & 0o077) !== 0 || stat.size > 16_384) {
-      throw new Error('The state directory has an unsafe instance configuration.');
-    }
-    return JSON.parse(fs.readFileSync(file, 'utf8'));
+    return JSON.parse(state.readText(path.join(state.root, 'instance.json')));
   } catch (error) {
-    if (error.code === 'ENOENT') return;
-    throw error;
-  } finally {
-    if (file !== undefined) fs.closeSync(file);
+    if (error.code !== 'ENOENT') throw error;
+    return undefined;
   }
 }
 
-function bindInstance(stateDir, binding) {
-  let existing = readBinding(stateDir);
+function bindInstance(state, binding) {
+  let existing = readBinding(state);
   if (existing === undefined) {
-    if (fs.readdirSync(stateDir).length) {
-      existing = readBinding(stateDir);
+    if (fs.readdirSync(state.root).length) {
+      existing = readBinding(state);
       if (existing === undefined) throw new Error('Choose an empty state directory for the first launch.');
     } else {
-      const pending = path.join(stateDir, `.instance-${randomUUID()}`);
-      const file = fs.openSync(pending, 'wx', 0o600);
+      const pending = path.join(state.root, `.instance-${randomUUID()}`);
+      state.writeTextExclusive(pending, JSON.stringify(binding) + '\n');
       try {
-        try {
-          fs.writeFileSync(file, JSON.stringify(binding) + '\n');
-        } finally {
-          fs.closeSync(file);
-        }
-        try {
-          fs.linkSync(pending, path.join(stateDir, 'instance.json'));
-        } catch (error) {
-          if (error.code !== 'EEXIST') throw error;
-        }
+        fs.linkSync(pending, path.join(state.root, 'instance.json'));
+      } catch (error) {
+        if (error.code !== 'EEXIST') throw error;
       } finally {
         fs.unlinkSync(pending);
       }
-      existing = readBinding(stateDir);
+      existing = readBinding(state);
     }
   }
   if (!existing || Object.keys(existing).length !== Object.keys(binding).length ||
@@ -118,11 +101,38 @@ function httpsOrigin(value) {
   return parsed.origin;
 }
 
-async function serve({ values, origin }) {
+function publicPort(value = '443') {
+  if (!['443', '8443', '10000'].includes(String(value))) {
+    throw new Error('--funnel-port must be 443, 8443, or 10000.');
+  }
+  return Number(value);
+}
+
+async function routeFor(values, requireFree, signal) {
+  if (Boolean(values.tailscale) === Boolean(values.origin)) throw new Error('Choose either --tailscale or --origin.');
+  if (!values.tailscale) {
+    if (values['funnel-port']) throw new Error('--funnel-port requires --tailscale.');
+    return { origin: httpsOrigin(values.origin) };
+  }
+  const { prepareTailscale } = await import('./tailscale.mjs');
+  const tunnel = await prepareTailscale({ publicPort: publicPort(values['funnel-port']), requireFree, signal });
+  return { origin: tunnel.origin, tunnel };
+}
+
+function closeListener(listener) {
+  if (!listener?.listening) return;
+  return new Promise((resolve, reject) => {
+    listener.close(error => error ? reject(error) : resolve());
+    listener.closeAllConnections();
+  });
+}
+
+async function startRuntime({ values, signal }) {
   if (!values.workspace) throw new Error('--workspace is required to serve a project.');
   const root = directory(values.workspace);
-  if (root === path.parse(root).root || includesPath(root, directory(homedir()))) {
-    throw new Error('Choose one explicit project directory instead of a filesystem root or home directory.');
+  if (root === path.parse(root).root || includesPath(root, directory(homedir())) ||
+      (process.platform === 'win32' && !/^[a-z]:\\.+/i.test(root))) {
+    throw new Error('Choose one local project directory instead of a filesystem root or home directory.');
   }
   const write = values.write ?? false;
   const bashFull = values['bash-full'] ?? false;
@@ -133,49 +143,80 @@ async function serve({ values, origin }) {
   if (!/^\d+$/.test(portValue) || port < 1024 || port > 65535) {
     throw new Error('--port must be an integer between 1024 and 65535.');
   }
-  const stateDir = privateStatePath(values['state-dir'], root);
-  bindInstance(stateDir, { version: 1, origin, root, write, bashFull, images });
 
+  const { origin, tunnel } = await routeFor(values, true, signal);
+  signal?.throwIfAborted();
+  const privateState = openState(values['state-dir'], Boolean(tunnel), root);
+  const stateDir = privateState.root;
+  bindInstance(privateState, { version: 1, origin, root, write, bashFull, images });
   const [{ startBackend }, { createGeminiGateway }] = await Promise.all([
     import('../dist/http.js'), import('../gateway/gemini.mjs')
   ]);
-  const backend = await startBackend({ root, write, bashFull, images });
+  let backend;
   let gateway;
   let listener;
+  let activeFunnel;
   try {
-    gateway = await createGeminiGateway({ origin, stateDir, upstreamPort: backend.port, upstreamToken: backend.token });
+    backend = await startBackend({ root, write, bashFull, images });
+    gateway = createGeminiGateway({ origin, stateDir, upstreamPort: backend.port, upstreamToken: backend.token, privateState });
     listener = createServer({ headersTimeout: 10_000, requestTimeout: 30_000 }, gateway.app);
     listener.listen(port, loopback);
     await once(listener, 'listening');
+    signal?.throwIfAborted();
+    activeFunnel = await tunnel?.start({ localPort: port, signal });
+    signal?.throwIfAborted();
   } catch (error) {
-    await Promise.allSettled([backend.close(), gateway?.close()]);
+    await Promise.allSettled([closeListener(listener), backend?.close(), activeFunnel?.close()]);
+    gateway?.close();
     throw error;
   }
+
+  let finish;
+  const done = new Promise(resolve => { finish = resolve; });
+  let closing;
+  const abort = () => { void close().catch(() => {}); };
+  function close(outcome = { code: 0, signal: null }) {
+    closing ??= (async () => {
+      signal?.removeEventListener('abort', abort);
+      const results = await Promise.allSettled([closeListener(listener), backend.close(), activeFunnel?.close()]);
+      gateway.close();
+      if (results.some(result => result.status === 'rejected')) throw new Error('Future Worker could not close cleanly.');
+    })();
+    closing.then(() => finish(outcome), error => finish({ code: 1, error }));
+    return closing;
+  }
+  signal?.addEventListener('abort', abort, { once: true });
+  if (signal?.aborted) abort();
+  activeFunnel?.done.then(outcome => {
+    if (!closing) void close({ ...outcome, code: outcome.code || 1, error: new Error('Tailscale Funnel stopped.') }).catch(() => {});
+  }, error => {
+    if (!closing) void close({ code: 1, error }).catch(() => {});
+  });
+
   console.log(`Gemini MCP URL ${origin}/mcp`);
   console.log(`HTTPS proxy destination http://${loopback}:${port}`);
-  let stopping = false;
-  const shutdown = async () => {
-    if (stopping) return;
-    stopping = true;
-    const closed = new Promise((resolve, reject) => listener.close(error => error ? reject(error) : resolve()));
-    listener.closeAllConnections();
-    const results = await Promise.allSettled([closed, backend.close()]);
-    await gateway.close();
-    if (results.some(result => result.status === 'rejected')) throw new Error('A listener could not close cleanly.');
-  };
-  for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => void shutdown().catch(fail));
+  return { origin, stateDir, close: () => close(), done };
 }
 
-async function enroll({ values, origin }) {
-  if (!values['redirect-uri']) throw new Error('--redirect-uri is required to enroll Gemini.');
-  const stateDir = privateStatePath(values['state-dir']);
-  const binding = readBinding(stateDir);
+async function enroll({ origin, stateDir, redirectUri, privateState: openedState }) {
+  if (!redirectUri) throw new Error('--redirect-uri is required to enroll Gemini.');
+  const privateState = openedState ?? openPrivateState(stateDir);
+  const binding = readBinding(privateState);
   if (binding?.version !== 1 || binding.origin !== origin) {
     throw new Error('Start Future Worker with this origin and state directory before enrolling.');
   }
   const { enrollGemini } = await import('../gateway/gemini.mjs');
-  const result = await enrollGemini({ origin, stateDir, redirectUri: values['redirect-uri'] });
-  console.log(JSON.stringify(result, null, 2));
+  return enrollGemini({ origin, stateDir: privateState.root, redirectUri, privateState });
+}
+
+function parseOptions(command, args) {
+  const state = { 'state-dir': { type: 'string' } };
+  const common = { ...state, origin: { type: 'string' }, tailscale: { type: 'boolean' }, 'funnel-port': { type: 'string' } };
+  const options = command === 'serve' ? {
+    ...common, workspace: { type: 'string' }, port: { type: 'string' }, write: { type: 'boolean' },
+    'bash-full': { type: 'boolean' }, images: { type: 'boolean' }
+  } : command === 'enroll' ? { ...common, 'redirect-uri': { type: 'string' } } : state;
+  return parseArgs({ args, options }).values;
 }
 
 async function main() {
@@ -184,23 +225,43 @@ async function main() {
     console.log(usage);
     return;
   }
-  if (command !== 'serve' && command !== 'enroll') throw new Error('Use the serve or enroll command. See --help.');
-  if (typeof process.getuid !== 'function') throw new Error('Future Worker requires an owner-only POSIX state directory.');
-  process.umask(0o077);
-  const common = { origin: { type: 'string' }, 'state-dir': { type: 'string' } };
-  const options = command === 'serve' ? {
-    ...common, workspace: { type: 'string' }, port: { type: 'string' },
-    write: { type: 'boolean' }, 'bash-full': { type: 'boolean' }, images: { type: 'boolean' }
-  } : { ...common, 'redirect-uri': { type: 'string' } };
-  const { values } = parseArgs({ args, options });
-  const input = { values, origin: httpsOrigin(values.origin) };
-  if (command === 'serve') await serve(input);
-  else await enroll(input);
+  if (!['serve', 'enroll', 'setup'].includes(command)) throw new Error('Use setup, serve, or enroll. See --help.');
+  if (process.platform !== 'win32') process.umask(0o077);
+  const values = parseOptions(command, args);
+  if (command === 'enroll') {
+    const { origin, tunnel } = await routeFor(values, false);
+    const state = openState(values['state-dir'], Boolean(tunnel));
+    console.log(JSON.stringify(await enroll({ origin, stateDir: state.root, redirectUri: values['redirect-uri'], privateState: state }), null, 2));
+    return;
+  }
+
+  const controller = new AbortController();
+  const stop = () => controller.abort();
+  for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, stop);
+  try {
+    if (command === 'setup') {
+      const { runSetup } = await import('./setup.mjs');
+      await runSetup({
+        start: ({ workspace, write, bashFull, images, publicPort: selectedPort, stateDir, signal }) => startRuntime({
+          values: { workspace, write, images, tailscale: true, 'bash-full': bashFull, 'funnel-port': String(selectedPort),
+            'state-dir': stateDir ?? values['state-dir'] },
+          signal: AbortSignal.any([controller.signal, signal])
+        }),
+        enroll
+      });
+    } else {
+      const runtime = await startRuntime({ values, signal: controller.signal });
+      const outcome = await runtime.done;
+      if (outcome.error) throw outcome.error;
+    }
+  } catch (error) {
+    if (!controller.signal.aborted || error?.name !== 'AbortError') throw error;
+  } finally {
+    for (const signal of ['SIGINT', 'SIGTERM']) process.removeListener(signal, stop);
+  }
 }
 
-function fail(error) {
+await main().catch(error => {
   console.error(`Future Worker: ${error.message}`);
   process.exitCode = 1;
-}
-
-await main().catch(fail);
+});

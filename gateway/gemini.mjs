@@ -1,5 +1,4 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -8,6 +7,7 @@ import { authorizationHandler } from "@modelcontextprotocol/sdk/server/auth/hand
 import { tokenHandler } from "@modelcontextprotocol/sdk/server/auth/handlers/token.js";
 import { revocationHandler } from "@modelcontextprotocol/sdk/server/auth/handlers/revoke.js";
 import { InvalidGrantError, InvalidScopeError, InvalidTargetError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
+import { openPrivateState } from "./state.mjs";
 
 const resourcePath = "/mcp";
 const metadataPath = "/.well-known/oauth-protected-resource/mcp";
@@ -36,56 +36,41 @@ function validCallback(value, allowTestCallbacks) {
   } catch { return false; }
 }
 
-function checkPrivate(stat, directory) {
-  if (!(directory ? stat.isDirectory() : stat.isFile() && stat.nlink === 1) ||
-    stat.uid !== process.getuid() || (stat.mode & 0o077) !== 0) {
-    throw new Error("OAuth state must be owned by this user and private");
-  }
-}
-
-function clientDirectory(stateDir) {
-  checkPrivate(fs.lstatSync(stateDir), true);
-  const clients = path.join(stateDir, "clients");
-  try { fs.mkdirSync(clients, { mode: 0o700 }); }
-  catch (error) { if (error.code !== "EEXIST") throw error; }
-  checkPrivate(fs.lstatSync(clients), true);
+function clientDirectory(state) {
+  const clients = path.join(state.root, "clients");
+  state.makeDirectory(clients);
   return clients;
 }
 
-function readPrivateJson(filename) {
-  const fd = fs.openSync(filename, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
-  try {
-    const stat = fs.fstatSync(fd);
-    checkPrivate(stat, false);
-    if (stat.size > 8192) throw new Error("OAuth state file is too large");
-    return JSON.parse(fs.readFileSync(fd, "utf8"));
-  } finally { fs.closeSync(fd); }
+function readPrivateJson(state, filename) {
+  const text = state.readText(filename);
+  if (Buffer.byteLength(text) > 8192) throw new Error("OAuth state file is too large");
+  return JSON.parse(text);
 }
 
-export function enrollGemini({ origin, stateDir, redirectUri, allowTestCallbacks = false }) {
+export function enrollGemini({ origin, stateDir, redirectUri, allowTestCallbacks = false, privateState }) {
   checkOrigin(origin);
   if (!validCallback(redirectUri, allowTestCallbacks)) throw new Error("Expected the exact Gemini OAuth redirect URL");
-  const clients = clientDirectory(stateDir);
+  const state = privateState ?? openPrivateState(stateDir);
+  const clients = clientDirectory(state);
   const clientId = random(), clientSecret = random(), setupKey = random();
   const filename = path.join(clients, clientId + ".json");
   const enrollment = path.join(clients, clientId + ".enroll.json");
-  fs.writeFileSync(enrollment, JSON.stringify({
+  state.writeTextExclusive(enrollment, JSON.stringify({
     keyHash: digest(setupKey), until: Math.floor(Date.now() / 1000) + 600
-  }), { flag: "wx", mode: 0o600 });
+  }));
   try {
-    fs.writeFileSync(filename, JSON.stringify({ id: clientId, secret: clientSecret, redirectUri, origin }), { flag: "wx", mode: 0o600 });
+    state.writeTextExclusive(filename, JSON.stringify({ id: clientId, secret: clientSecret, redirectUri, origin }));
   } catch (error) {
-    fs.unlinkSync(enrollment);
+    state.removeFile(enrollment);
     throw error;
   }
   return { clientId, clientSecret, setupKey, mcpUrl: origin + resourcePath };
 }
 
-function openDatabase(stateDir) {
-  const filename = path.join(stateDir, "oauth.sqlite");
-  const fd = fs.openSync(filename, fs.constants.O_CREAT | fs.constants.O_RDWR | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK, 0o600);
-  try { checkPrivate(fs.fstatSync(fd), false); }
-  finally { fs.closeSync(fd); }
+function openDatabase(state) {
+  const filename = path.join(state.root, "oauth.sqlite");
+  state.prepareDatabase(filename);
   const database = new DatabaseSync(filename);
   try {
     database.exec(`PRAGMA busy_timeout=5000;
@@ -120,13 +105,14 @@ function normalizeBasic(req, res, next) {
   } catch { res.status(401).json({ error: "invalid_client" }); }
 }
 
-export function createGeminiGateway({ origin, stateDir, upstreamPort, upstreamToken, allowTestCallbacks = false }) {
+export function createGeminiGateway({ origin, stateDir, upstreamPort, upstreamToken, allowTestCallbacks = false, privateState }) {
   checkOrigin(origin);
   if (!Number.isInteger(upstreamPort) || upstreamPort < 1 || upstreamPort > 65535 ||
     typeof upstreamToken !== "string" || !/^[A-Za-z0-9._~+/=-]{24,1024}$/.test(upstreamToken)) throw new Error("Invalid local MCP upstream");
-  const clients = clientDirectory(stateDir);
+  const state = privateState ?? openPrivateState(stateDir);
+  const clients = clientDirectory(state);
   const target = origin + resourcePath;
-  const database = openDatabase(stateDir);
+  const database = openDatabase(state);
   const clock = () => Math.floor(Date.now() / 1000);
   const insert = database.prepare("INSERT INTO states VALUES (?, ?, ?, ?)");
   const select = database.prepare("SELECT until, payload FROM states WHERE id=? AND kind=? AND until>?");
@@ -141,7 +127,7 @@ export function createGeminiGateway({ origin, stateDir, upstreamPort, upstreamTo
   function clientConfig(id) {
     if (typeof id !== "string" || !secretFormat.test(id)) return;
     try {
-      const client = readPrivateJson(path.join(clients, id + ".json"));
+      const client = readPrivateJson(state, path.join(clients, id + ".json"));
       if (client.id === id && client.origin === origin && typeof client.secret === "string" &&
         secretFormat.test(client.secret) && validCallback(client.redirectUri, allowTestCallbacks)) return client;
     } catch { /* No usable client registration. */ }
@@ -205,7 +191,7 @@ export function createGeminiGateway({ origin, stateDir, upstreamPort, upstreamTo
       if (params.redirectUri !== registration.redirectUri || !secretFormat.test(params.codeChallenge) ||
         !params.state || params.state.length > 2048) throw new InvalidGrantError("Invalid consent request");
       try {
-        const enrollment = readPrivateJson(enrollmentFile(client.client_id));
+        const enrollment = readPrivateJson(state, enrollmentFile(client.client_id));
         if (!secretFormat.test(enrollment.keyHash) || !Number.isInteger(enrollment.until) || enrollment.until <= clock()) return res.sendStatus(403);
       } catch { return res.sendStatus(403); }
       const ticket = put("consent", {
@@ -309,7 +295,7 @@ export function createGeminiGateway({ origin, stateDir, upstreamPort, upstreamTo
     if (!row || !client || client.redirectUri !== row.redirect) return res.sendStatus(403);
     const filename = enrollmentFile(client.id);
     try {
-      const enrollment = readPrivateJson(filename);
+      const enrollment = readPrivateJson(state, filename);
       if (!Number.isInteger(enrollment.until) || enrollment.until <= clock()) return res.sendStatus(403);
       const recent = failures.get(client.id);
       const count = recent?.until === enrollment.until ? recent.count : 0;
@@ -319,7 +305,7 @@ export function createGeminiGateway({ origin, stateDir, upstreamPort, upstreamTo
         return res.sendStatus(403);
       }
       // Unlinking makes the enrollment single-use across listeners as well as requests.
-      fs.unlinkSync(filename);
+      state.removeFile(filename);
       failures.delete(client.id);
       if (!consume(req.body.ticket)) return res.sendStatus(403);
       const code = put("code", row, 120);

@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { createGeminiGateway, enrollGemini } from "./gemini.mjs";
+import { openPrivateState } from "./state.mjs";
 
 const origin = "https://worker.example.test";
 const target = origin + "/mcp";
@@ -25,7 +26,9 @@ async function close(server) {
 }
 
 test("OAuth requires consent and exact resource, and keeps revocable grants across a gateway restart", async () => {
-  const stateDir = await mkdtemp(path.join(tmpdir(), "future-worker-oauth-test-"));
+  const stateDir = process.platform === "win32"
+    ? path.join(process.env.LOCALAPPDATA, `FutureWorker-Test-${randomUUID()}`)
+    : await mkdtemp(path.join(tmpdir(), "future-worker-oauth-test-"));
   const upstreamToken = random();
   const upstreamRequests = [];
   const upstream = createServer(async (req, res) => {
@@ -53,6 +56,7 @@ test("OAuth requires consent and exact resource, and keeps revocable grants acro
     headers: { "content-type": "application/json", ...(token ? { authorization: "Bearer " + token } : {}), ...headers }
   });
   try {
+    openPrivateState(stateDir, { create: true });
     await restart();
     const denied = await mcp();
     assert.equal(denied.status, 401);
