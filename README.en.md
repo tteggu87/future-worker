@@ -11,6 +11,7 @@
   <a href="#key-capabilities">Capabilities</a> ·
   <a href="#quick-start-tailscale">Quick Start</a> ·
   <a href="#permission-tiers">Permissions</a> ·
+  <a href="#chat-mode-vs-task-mode--examples">Chat vs Task · Examples</a> ·
   <a href="#google-drive-visual-qa">Visual QA</a> ·
   <a href="#cli--opt-in-extensions">Extensions</a> ·
   <a href="SECURITY.md">Security</a>
@@ -88,6 +89,52 @@ Keep the launcher window open while using Gemini. Press `Ctrl+C` to stop Future 
 | **`3`** | **Edit + Images + Full Bash** | Everything in `2` + unrestricted shell commands as your local account | `--write --images --bash-full` |
 
 Changing workspaces, origins, or permissions requires a fresh `--state-dir` and re-enrollment; `instance.json` cryptographically binds your active settings.
+
+---
+
+## Chat Mode vs Task Mode & Examples
+
+Choose the right Gemini web surface depending on the workflow:
+
+| Mode | Best For | Why |
+| --- | --- | --- |
+| **Chat Mode** | **Deep reviews**, architecture discussions, code/PR audits, debugging root causes, quick lookups | Fast back-and-forth conversation for thorough analysis and design decisions |
+| **Task Mode** *(Gemini Web)* | **Multi-file repository work**, autonomous **Claude Code / Antigravity-style** coding loops (explore → patch → build/test → Visual QA) | Built for multi-step tool orchestration and long-running end-to-end engineering tasks |
+
+> **Tip**: Use **Gemini Web Task Mode** when you want Future Worker to act like an autonomous coding agent across multiple files, tests, and Visual QA runs. Use **Chat Mode** when you want interactive deep code review or architectural critique.
+
+### Real-World Prompt Examples
+
+**1. Chat Mode — Deep Code & Security Review**
+```text
+@future-worker
+Trace the webhook handler end-to-end using inspect_workspace and search.
+Review it deeply for idempotency gaps, signature verification issues, and edge-case error handling, then summarize concrete fixes.
+```
+
+**2. Task Mode — Autonomous Multi-File Feature Implementation + Test Loop**
+```text
+@future-worker
+Implement a dark mode toggle across the app:
+1. Inspect the existing theme/state architecture first.
+2. Apply the required edits across components, styles, and tests using apply_patch.
+3. Run npm run build and npm test, iterating until everything passes cleanly.
+```
+
+**3. Task Mode — Frontend Fix + Google Drive Visual QA Verification**
+```text
+@future-worker
+Fix the horizontal overflow on the mobile navigation bar.
+Rebuild the app, run run_visual_qa to publish desktop and mobile captures to Google Drive,
+verify runtimeAudit reports zero overflow issues, and share the Drive links.
+```
+
+**4. Task Mode — Multi-Workspace Comparison & Porting (`--workspace` × 2+)**
+```text
+@future-worker
+Check the connected repositories with list_workspaces, port the search module from the source repo
+to fit the target repo's structure, verify with npm test, and summarize all changes.
+```
 
 ---
 

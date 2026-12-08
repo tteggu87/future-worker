@@ -11,6 +11,7 @@
   <a href="#핵심-기능">핵심 기능</a> ·
   <a href="#5분-빠른-시작-tailscale">빠른 시작</a> ·
   <a href="#작업-권한-4단계">권한 모델</a> ·
+  <a href="#chat-모드-vs-task-모드-및-사용-예시">Chat vs Task · 사용 예시</a> ·
   <a href="#google-drive-화면-검사-visual-qa">Visual QA</a> ·
   <a href="#고급-옵션-및-선택형-확장">고급 확장</a> ·
   <a href="SECURITY.md">보안</a>
@@ -104,20 +105,63 @@ Future Worker는 최소 권한 원칙을 따릅니다. 처음 연결할 때는 `
 
 ---
 
-## Gemini 채팅에서 바로 써보기
+## Chat 모드 vs Task 모드 및 사용 예시
 
-새 채팅에서 `@`로 등록한 앱을 선택한 뒤 아래처럼 요청해 보세요.
+Gemini 웹에서는 작업 성격에 따라 **Chat 모드**와 **Task 모드**를 구분해서 쓰는 것이 중요합니다.
 
-| 목적 | 프롬프트 예시 | 필요 권한 |
-| --- | --- | :---: |
-| 연결 확인 | `list_workspaces`로 연결된 프로젝트와 현재 권한을 알려 줘. | `1+` |
-| 구조 파악 & 배치 읽기 | `inspect_workspace`로 핵심 모듈을 찾고 관련 파일을 `read` 배치 모드로 읽어 줘. | `1+` |
-| Git 변경 영향 분석 | `git` 도구로 `status`, `diff`, `impact`를 한 번에 확인해 줘. | `1+` |
-| 다중 파일 패치 | 대상 파일들을 먼저 `read`로 읽고 `apply_patch`로 한 번에 수정해 줘. | `2+` |
-| 안전한 롤백 | `checkpoint_list`로 방금 수정한 이력을 보고 `checkpoint_restore` 미리보기를 보여 줘. | `2+` + `--checkpoint-dir` |
-| 안전한 테스트 실행 | `npm test`를 실행해서 실패한 테스트가 있으면 원인을 분석해 줘. | `4` 또는 `3` |
-| 로컬 스크린샷 검사 | `screenshots/home.webp`를 `view_image`로 열어 레이아웃 이상을 확인해 줘. | `2+` |
-| Google Drive 화면 검사 | `run_visual_qa`를 실행하고 Google Drive 결과 폴더와 이미지 링크를 보여 줘. | Visual QA 설정 |
+| 모드 | 언제 쓰면 좋은가 | 특징 |
+| --- | --- | --- |
+| **Chat 모드** | **심층 검토**, 아키텍처 설계 토론, 코드 리뷰, 버그 원인 분석, 단발성 조회 | 대화형으로 빠르게 맥락을 주고받으며 깊은 검토와 의사결정에 적합 |
+| **Task 모드** *(웹 Gemini)* | **로컬 저장소 다중 파일 작업**, **Claude Code / Antigravity**처럼 자율적으로 탐색 → 편집 → 빌드/테스트 → 화면 검사까지 끝내는 작업 | 여러 도구를 연속 호출하고 긴 작업 루프를 안정적으로 완주하는 에이전트형 실행에 적합 |
+
+> **핵심 팁**: 여러 파일을 동시에 고치고 빌드·테스트·Visual QA까지 한 번에 돌리는 본격적인 개발 작업은 **웹 Gemini의 Task 모드**에서 `@future-worker`(등록한 앱 이름)를 호출해 실행하세요. 반대로 코드베이스를 같이 뜯어보며 설계를 논의하거나 심층 검토를 할 때는 **Chat 모드**가 훨씬 쾌적합니다.
+
+### 빠른 프롬프트 치트시트
+
+| 목적 | 프롬프트 예시 | 권장 모드 | 필요 권한 |
+| --- | --- | :---: | :---: |
+| 연결 확인 | `list_workspaces`로 연결된 프로젝트와 현재 권한을 알려 줘. | Chat | `1+` |
+| 구조 파악 & 심층 검토 | `inspect_workspace`로 핵심 모듈을 파악하고, 인증 흐름에 보안 허점이 없는지 심층 검토해 줘. | Chat | `1+` |
+| Git 변경 영향 분석 | `git` 도구로 `status`, `diff`, `impact`를 한 번에 확인하고 리스크를 짚어 줘. | Chat | `1+` |
+| 다중 파일 기능 구현 | 로그인 폼에 이메일 검증을 추가하고 관련 테스트까지 수정한 뒤 `npm test` 통과까지 확인해 줘. | **Task** | `4` 또는 `3` |
+| 안전한 롤백 | `checkpoint_list`로 방금 수정한 이력을 보고 `checkpoint_restore` 미리보기를 보여 줘. | Chat / Task | `2+` + `--checkpoint-dir` |
+| 로컬 스크린샷 검사 | `screenshots/home.webp`를 `view_image`로 열어 레이아웃 이상을 확인해 줘. | Chat | `2+` |
+| UI 수정 + Visual QA 루프 | 헤더 반응형 깨짐을 고치고 `run_visual_qa`로 Google Drive 캡처를 올려서 데스크톱·모바일 결과를 확인해 줘. | **Task** | Visual QA 설정 |
+
+### 실전 사용 예시
+
+#### 1) Chat 모드 · 코드베이스 심층 검토 & 설계 리뷰
+```text
+@future-worker
+이 프로젝트에서 결제 웹훅 처리 흐름을 inspect_workspace와 search로 찾아서 end-to-end로 분석해 줘.
+중복 처리(idempotency), 서명 검증, 예외 처리 관점에서 놓친 엣지 케이스가 있는지 심층 검토하고 개선안을 정리해 줘.
+```
+
+#### 2) Task 모드 · Claude Code / Antigravity 스타일 다중 파일 기능 구현 + 검증
+```text
+@future-worker
+다크 모드 토글 기능을 구현해 줘.
+1. 기존 테마/상태 관리 구조를 먼저 파악하고
+2. 필요한 컴포넌트·스타일·설정 파일을 apply_patch로 수정한 뒤
+3. npm run build와 npm test가 전부 통과할 때까지 고쳐 줘.
+완료되면 변경 파일 요약과 테스트 결과를 알려 줘.
+```
+
+#### 3) Task 모드 · 프론트엔드 수정 → Google Drive Visual QA 자동 검증
+```text
+@future-worker
+모바일 뷰포트에서 내비게이션 바가 가로로 넘치는 문제를 수정해 줘.
+수정 후 npm run build를 확인하고, run_visual_qa로 데스크톱/모바일 캡처를 Google Drive에 게시해서
+가로 오버플로(runtimeAudit)가 0건인지 검증한 뒤 결과 링크를 공유해 줘.
+```
+
+#### 4) Task 모드 · 다중 저장소(`--workspace` 2개 이상) 비교 및 기능 포팅
+```text
+@future-worker
+list_workspaces로 연결된 두 프로젝트를 확인하고,
+원본 프로젝트의 검색 모듈 구현을 대상 프로젝트 구조에 맞게 포팅해 줘.
+포팅 후 기존 테스트를 깨뜨리지 않는지 npm test로 검증하고 변경 내역을 정리해 줘.
+```
 
 ---
 
