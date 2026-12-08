@@ -1,6 +1,6 @@
 {
   "name": "future-worker",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "type": "module",
   "description": "A self-hosted Gemini connector for a local project, with optional edits, Bash, and screenshot QA.",

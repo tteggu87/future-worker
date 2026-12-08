@@ -51,7 +51,7 @@ export function createFutureWorkerServer(options: ServerOptions): McpServer {
       "**/.future-worker", "**/.future-worker/**", "**/.ssh", "**/.ssh/**",
       "**/.npmrc", "**/.netrc", "**/.git-credentials", "**/id_ecdsa*", "**/.future-worker-write-*"
     ], contextDir),
-    contextDir, codexDir: "", exposeAbsolutePaths: false, geminiProfile: true,
+    contextDir, exposeAbsolutePaths: false, geminiProfile: true,
     geminiWritableRoots: options.write ? [options.root] : [],
     writeMode: options.write ? "workspace" : "off",
     bashMode: options.bashFull ? "full" : "off",

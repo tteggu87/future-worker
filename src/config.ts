@@ -9,7 +9,6 @@ export interface WorkspaceConfig {
   allowedRoots: string[];
   blockedGlobs: string[];
   contextDir: string;
-  codexDir: string;
   exposeAbsolutePaths: boolean;
   geminiProfile: boolean;
   geminiSharedRoute?: true;

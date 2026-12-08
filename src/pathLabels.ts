@@ -5,7 +5,7 @@ import { workspaceIdForRoot } from "./workspaceCatalog.js";
 
 export type PathRedactions = Array<[string, string]>;
 
-export function pathRedactions(config: Pick<WorkspaceConfig, "allowedRoots" | "codexDir">, discovered: unknown = undefined): PathRedactions {
+export function pathRedactions(config: Pick<WorkspaceConfig, "allowedRoots">, discovered: unknown = undefined): PathRedactions {
   const replacements = new Map<string, string>();
   const add = (value: unknown, label: string): void => {
     if (typeof value !== "string" || !value || !path.isAbsolute(value)) return;
@@ -28,7 +28,6 @@ export function pathRedactions(config: Pick<WorkspaceConfig, "allowedRoots" | "c
   if (discovered !== undefined) collectWorkspaceRoots(discovered);
 
   for (const allowedRoot of config.allowedRoots) add(allowedRoot, `[workspace:${workspaceIdForRoot(allowedRoot)}]`);
-  add(config.codexDir, "[codex-data]");
   add(os.homedir(), "[home]");
   return [...replacements.entries()].sort((a, b) => b[0].length - a[0].length);
 }

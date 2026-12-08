@@ -162,7 +162,7 @@ function isAllowedPackageScript(command: string): boolean {
 
 function assertSafeCommand(config: WorkspaceConfig, command: string): void {
   if (config.bashMode === "off") {
-    throw new WorkspaceError("bash tool is disabled. Start with CODEXPRO_BASH_MODE=safe or CODEXPRO_BASH_MODE=full to enable it.");
+    throw new WorkspaceError("Bash is disabled. Start with --write --bash-full to enable it.");
   }
   if (config.bashMode === "full") return;
 
@@ -172,8 +172,8 @@ function assertSafeCommand(config: WorkspaceConfig, command: string): void {
   for (const pattern of SAFE_BLOCKED_PATTERNS) {
     if (pattern.test(raw) || pattern.test(normalized)) {
       throw new WorkspaceError(
-        `Command is blocked in CODEXPRO_BASH_MODE=safe: ${normalized}\n` +
-          "Use separate read/search/git tools, or restart with CODEXPRO_BASH_MODE=full only for trusted repos."
+        `Command is blocked in safe Bash mode: ${normalized}\n` +
+          "Use read or search to inspect files. Enable full Bash only for a trusted workspace."
       );
     }
   }
@@ -182,7 +182,7 @@ function assertSafeCommand(config: WorkspaceConfig, command: string): void {
     throw new WorkspaceError(
       `Command is not in the safe bash allowlist: ${normalized}\n` +
         "Allowed examples: ls, find, git status, git diff, npm test, npm run typecheck, npm run build:clients, pytest, go test, cargo test. Use read/search tools for file contents. " +
-        "Use CODEXPRO_BASH_MODE=full for trusted local automation."
+        "Enable full Bash with --write --bash-full only for a trusted workspace."
     );
   }
 }
@@ -202,7 +202,7 @@ function assertBashSession(config: WorkspaceConfig, sessionId?: string): string 
     return config.bashSessionId;
   }
   if (requested !== config.bashSessionId) {
-    throw new WorkspaceError(`bash session id mismatch. This CodexPro server accepts session_id="${config.bashSessionId}".`);
+    throw new WorkspaceError(`Bash session ID mismatch. Retry with session_id="${config.bashSessionId}".`);
   }
   return config.bashSessionId;
 }
@@ -400,7 +400,7 @@ export function resolveBashInvocation(config: WorkspaceConfig, options: BashReso
 
   if (config.bashExecutable && isWslLauncher(config.bashExecutable)) {
     throw new WorkspaceError(
-      "CODEXPRO_BASH_EXECUTABLE points to the Windows WSL launcher. Set CODEXPRO_BASH_RUNTIME=wsl to opt into WSL, or point it to Git for Windows Bash (for example ...\\Git\\bin\\bash.exe)."
+      "The configured executable is a WSL launcher. Select Git for Windows Bash."
     );
   }
 
@@ -419,7 +419,7 @@ export function resolveBashInvocation(config: WorkspaceConfig, options: BashReso
   }
 
   throw new WorkspaceError(
-    "No native Bash executable was found on Windows. Install Git for Windows, set CODEXPRO_BASH_EXECUTABLE to its bash.exe, or set CODEXPRO_BASH_RUNTIME=wsl to explicitly use WSL."
+    "No native Bash executable was found on Windows. Install Git for Windows."
   );
 }
 
@@ -765,7 +765,7 @@ export async function runBash(
       throw new WorkspaceError("Bash batch cwd changed after validation.");
     }
     // Check the directory the child actually entered, before any project code runs.
-    args = ["--noprofile", "--norc", "-c", MAC_BASH_BATCH_PRELUDE, "codexpro-bash-batch", `${directory.dev}:${directory.ino}`, command];
+    args = ["--noprofile", "--norc", "-c", MAC_BASH_BATCH_PRELUDE, "future-worker-bash-batch", `${directory.dev}:${directory.ino}`, command];
   }
   if (request?.aborted) throw new WorkspaceError("Bash request was cancelled before execution.");
   const remainingMs = options.batch ? options.batch.deadline - performance.now()
@@ -896,7 +896,7 @@ export async function runBash(
         : decodeBashOutput(Buffer.concat(stdoutChunks), process.platform, allowTrailingIncompleteUtf8);
       let stderr = decodeBashOutput(Buffer.concat(stderrChunks), process.platform, allowTrailingIncompleteUtf8);
       if (expanded ? terminationReason === "timeout" : killedByTimeout) {
-        stderr += `\n[codexpro] Command timed out after ${options.batch ? Math.ceil(remainingMs) : timeoutMs} ms.`;
+        stderr += `\nCommand timed out after ${options.batch ? Math.ceil(remainingMs) : timeoutMs} ms.`;
       }
       const out = trimOutput(redactSensitiveText(stdout), config.maxOutputBytes);
       const err = trimOutput(redactSensitiveText(stderr), config.maxOutputBytes);
