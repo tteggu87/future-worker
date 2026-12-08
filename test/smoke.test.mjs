@@ -11,8 +11,8 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { startBackend } from '../dist/http.js';
 
-const readTools = ['list_workspaces', 'open_workspace', 'read', 'search', 'tree'];
-const writeTools = ['edit', 'write'];
+const readTools = ['git', 'inspect_workspace', 'list_workspaces', 'open_workspace', 'read', 'search', 'tree', 'workspace_snapshot'];
+const writeTools = ['apply_patch', 'edit', 'write'];
 const imageTools = ['inspect_image', 'view_image'];
 const pixel = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aF9sAAAAASUVORK5CYII=',

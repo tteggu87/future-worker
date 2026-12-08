@@ -70,7 +70,14 @@ Manual HTTPS state defaults to `~/.future-worker` on macOS or `%LOCALAPPDATA%\Fu
 
 ## Edit, build, and inspect images
 
-By default, Gemini can list, browse, search, and read files. Use the launcher’s permissions menu or pass `--write` for edits, `--images` for workspace images, or `--write --bash-full` for shell commands with your local account’s permissions. [Security and access boundaries](SECURITY.md)
+By default, Gemini can list and switch workspaces (`list_workspaces`, `open_workspace`), browse trees, run structured/ripgrep `search`, build repository maps (`inspect_workspace`), read files in batch or outline mode (`read`), inspect `git` (`status`, `diff`, `log`, `impact`), and load published skills (`load_skill`). Use the launcher’s permissions menu or pass:
+
+- `--write` for verified file mutations (`write`, `edit`, multi-file `apply_patch`) and optional rollback journals (`--checkpoint-dir` for `checkpoint_list` / `checkpoint_restore`)
+- `--images` for workspace image inspection (`view_image`, `inspect_image`)
+- `--write --bash-safe` for allowlisted build/test/lint checks, or `--write --bash-full` for unrestricted shell commands with your local account’s permissions
+- Repeatable `--workspace PATH` flags to expose multiple projects in one session, plus `--skills-config`, `--diagnostics-log`, and Bearer-authenticated `/healthz`
+
+[Security and access boundaries](SECURITY.md)
 
 ## Google Drive visual QA
 
@@ -111,6 +118,16 @@ By default, Gemini can list, browse, search, and read files. Use the launcher’
 Visual QA runs the approved scripts with full Bash access. The Drive workflow works without `--images`. Drive links follow the folder's sharing permissions. For pixel-level review in Gemini, attach the WebP files with **Add files → Add from Drive**, or download them from Drive and upload them to the chat. [Gemini file attachments](https://support.google.com/gemini/answer/14903178)
 
 For screenshots stored in the project, follow the example's [local capture instructions](examples/visual-qa/#local-screenshots) and use `view_image` or attach the WebP files in Gemini.
+
+Pass `--visual-qa-full` (with `--write`) to enable the full disk-backed Visual QA engine (`builtin-web` Playwright and `command` adapters, WebP normalization, pixel `diffRatio`, console/page/overflow `runtimeAudit`, Drive retention, and `list_workspace_jobs` / `get_workspace_job` / `cancel_workspace_job`). `playwright` and `sharp` are optional dependencies.
+
+## Opt-in power-user extensions
+
+All advanced extensions are disabled by default and require explicit private configuration files outside the workspace:
+
+- `--codex-debate-config PATH`: Read-only second-opinion code & screenshot review (`codex_debate`, `get_codex_debate`, `cancel_codex_debate`)
+- `--codex-task-config PATH` (requires `--write`): Local Codex implementation delegation, preview/apply, and optional Git publish (`run_codex_task`, `apply_job_changes`, `git_publish`)
+- `--execution-config PATH`: Offline isolated VM validation presets, workspace commands, and verified diff application (`run_validation_preset`, `run_workspace_command`, `apply_vm_review_diff`)
 
 ## License
 

@@ -1,0 +1,175 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { createFutureWorkerServer } from "../dist/mcp.js";
+import { DEFAULT_BLOCKED_GLOBS } from "../dist/config.js";
+import { saveWorkspaceProfile } from "../dist/profileStore.js";
+import { VisualQa } from "../dist/visualQa/runner.js";
+
+// Valid 1x1 lossless WebP (RIFF + WEBP + VP8L)
+const VALID_WEBP_1X1 = Buffer.from(
+  "UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=",
+  "base64"
+);
+
+function makeTempDir(prefix) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  if (process.platform !== "win32") fs.chmodSync(dir, 0o700);
+  return fs.realpathSync.native(dir);
+}
+
+async function connectServer(options) {
+  const server = createFutureWorkerServer(options);
+  const client = new Client({ name: "visual-qa-full-test", version: "0.0.1" });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+  return {
+    client,
+    close: async () => {
+      await client.close();
+      await server.close();
+    }
+  };
+}
+
+test("full VisualQa engine lists presets, runs command capture, persists jobs, and replays operation_id", async () => {
+  const workspace = makeTempDir("fw-vqa-ws-");
+  const home = makeTempDir("fw-vqa-home-");
+  const prevHome = process.env.FUTURE_WORKER_HOME;
+  process.env.FUTURE_WORKER_HOME = home;
+
+  const captureScript = path.join(workspace, "capture.mjs");
+  fs.writeFileSync(
+    captureScript,
+    `import fs from "node:fs";
+import path from "node:path";
+const outDir = process.env.FUTURE_WORKER_VISUAL_OUT_DIR || process.env.CODEXPRO_VISUAL_OUT_DIR;
+const data = Buffer.from("${VALID_WEBP_1X1.toString("base64")}", "base64");
+fs.writeFileSync(path.join(outDir, "home-desktop.webp"), data);
+`
+  );
+
+  saveWorkspaceProfile(workspace, {
+    visualAlias: "demo-app",
+    visualPresets: {
+      smoke: {
+        suite: "main",
+        adapter: "command",
+        cwd: ".",
+        timeoutSec: 30,
+        command: { cmd: [process.execPath, captureScript] },
+        allowedShots: ["home-desktop"]
+      }
+    }
+  });
+
+  const config = {
+    defaultRoot: workspace,
+    allowedRoots: [workspace],
+    blockedGlobs: DEFAULT_BLOCKED_GLOBS,
+    contextDir: ".ai-bridge",
+    exposeAbsolutePaths: false,
+    geminiProfile: true,
+    geminiWritableRoots: [workspace],
+    visualQaRoots: [workspace],
+    writeMode: "workspace",
+    bashMode: "full",
+    bashRuntime: "native-bash",
+    bashTranscript: "full",
+    requireBashSession: false,
+    inheritEnv: false,
+    maxBashTimeoutMs: 30_000,
+    maxOutputBytes: 64_000,
+    maxReadBytes: 64_000,
+    maxWriteBytes: 1_000_000
+  };
+
+  const runner = new VisualQa(config);
+  const { client, close } = await connectServer({
+    root: workspace,
+    write: true,
+    bashFull: true,
+    images: true,
+    visualQaRunner: runner,
+    visualQaRoots: [workspace]
+  });
+
+  try {
+    const listed = await client.callTool({ name: "list_workspaces", arguments: {} });
+    const workspaceId = listed.structuredContent.available_roots[0].workspace_id;
+    assert.ok(workspaceId);
+
+    // 1. List presets
+    const presets = await client.callTool({
+      name: "run_visual_qa",
+      arguments: { workspace_id: workspaceId }
+    });
+    assert.equal(presets.isError, undefined);
+    assert.equal(presets.structuredContent.presets.length, 1);
+    assert.equal(presets.structuredContent.presets[0].id, "smoke");
+    assert.equal(presets.structuredContent.presets[0].adapter, "command");
+
+    // 2. Submit local capture (publish: false) with wait_ms
+    const run = await client.callTool({
+      name: "run_visual_qa",
+      arguments: {
+        workspace_id: workspaceId,
+        preset: "smoke",
+        publish: false,
+        operation_id: "op_visual_smoke_001",
+        wait_ms: 10_000
+      }
+    });
+    assert.equal(run.isError, undefined);
+    const jobId = run.structuredContent.job_id;
+    assert.match(jobId, /^visual_/);
+    assert.equal(run.structuredContent.status, "succeeded");
+    assert.equal(run.structuredContent.visualResult.assets.length, 1);
+    assert.equal(run.structuredContent.visualResult.assets[0].id, "home-desktop");
+
+    // 3. Idempotent replay with same operation_id
+    const replay = await client.callTool({
+      name: "run_visual_qa",
+      arguments: {
+        workspace_id: workspaceId,
+        preset: "smoke",
+        publish: false,
+        operation_id: "op_visual_smoke_001"
+      }
+    });
+    assert.equal(replay.structuredContent.job_id, jobId);
+    assert.equal(replay.structuredContent.duplicate, true);
+
+    // 4. list_workspace_jobs & get_workspace_job
+    const jobs = await client.callTool({
+      name: "list_workspace_jobs",
+      arguments: { workspace_id: workspaceId }
+    });
+    assert.equal(jobs.structuredContent.jobs.length, 1);
+    assert.equal(jobs.structuredContent.jobs[0].job_id, jobId);
+
+    const polled = await client.callTool({
+      name: "get_workspace_job",
+      arguments: { workspace_id: workspaceId, job_id: jobId }
+    });
+    assert.equal(polled.structuredContent.status, "succeeded");
+
+    // 5. get_latest_visual_qa returns not_found since publish was false
+    const latest = await client.callTool({
+      name: "get_latest_visual_qa",
+      arguments: { workspace_id: workspaceId }
+    });
+    assert.equal(latest.structuredContent.status, "not_found");
+  } finally {
+    await close();
+    await runner.close();
+    if (prevHome === undefined) delete process.env.FUTURE_WORKER_HOME;
+    else process.env.FUTURE_WORKER_HOME = prevHome;
+    fs.rmSync(workspace, { recursive: true, force: true });
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});

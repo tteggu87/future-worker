@@ -50,21 +50,24 @@ git clone https://github.com/tteggu87/future-worker.git && cd future-worker
 | 해볼 작업 | Gemini에 보낼 말 | 필요한 권한 |
 | --- | --- | --- |
 | 첫 연결 확인 | `list_workspaces`를 호출해서 연결된 프로젝트 이름과 켜진 권한을 알려 줘. | `1` 이상 |
-| 파일 읽기 | 프로젝트에서 `README.md`를 찾아 읽고, 실행 방법만 정리해 줘. | `1` 이상 |
-| 파일 수정 | `README.md`를 먼저 읽고 첫 문단만 더 짧게 고쳐 줘. 수정한 부분을 보여 줘. | `2` 이상 |
+| 파일 배치 읽기·구조 파악 | `inspect_workspace`로 프로젝트 구조를 분석하고 핵심 파일을 `read` 배치 모드로 읽어 줘. | `1` 이상 |
+| Git 상태·영향 분석 | `git` 도구로 `status`, `diff`, `log`, `impact`를 확인해 줘. | `1` 이상 |
+| 파일 수정 및 다중 패치 | `read`로 현재 SHA-256을 확인한 뒤 `apply_patch`로 여러 파일을 한 번에 고쳐 줘. | `2` 이상 |
+| 안전한 롤백 | `checkpoint_list`로 최근 수정 이력을 보고 `checkpoint_restore` 미리보기를 실행해 줘. | `2` 이상 + `--checkpoint-dir` |
 | 로컬 스크린샷 보기 | `screenshots/home.webp`를 `view_image`로 열어 줘. | `2` 이상 |
-| Drive 화면 검사 | `run_visual_qa`를 호출하고 Google Drive에 저장한 캡처 링크를 보여 줘. | `3` + [화면 검사 설정](#google-drive로-화면-검사) |
-| 로컬 빌드 | 프로젝트 폴더에서 `npm run build`를 Bash로 실행해 줘. 실패하면 오류와 관련 파일을 알려 줘. | `3` |
+| Drive 화면 검사 | `run_visual_qa`를 호출하고 Google Drive에 저장한 캡처 링크를 보여 줘. | `3` + [화면 검사 설정](#google-drive로-화면-검사) 또는 `--visual-qa-full` |
+| 허용된 검증·빌드 실행 | 프로젝트 폴더에서 `npm run build` 또는 `npm test`를 Bash로 실행해 줘. | `4` (Safe Bash) 또는 `3` (Full Bash) |
 
-`list_workspaces`에 선택한 프로젝트 이름이 나오면 연결된 상태입니다. 먼저 읽기 예시를 써보세요. 기존 파일을 편집할 때는 Gemini가 `read`로 파일의 현재 SHA-256을 가져온 뒤 `edit`에 넘겨야 합니다. 그 사이 파일이 바뀌었다면 다시 읽어 달라고 하세요.
+`list_workspaces`에 선택한 프로젝트 이름이 나오면 연결된 상태입니다. 여러 프로젝트를 동시에 연결하려면 `serve`에 `--workspace`를 여러 번 지정하고 `open_workspace`로 전환할 수 있습니다. 기존 파일을 편집할 때는 Gemini가 `read`로 파일의 현재 SHA-256을 가져온 뒤 `edit`, `write`, 또는 `apply_patch`에 넘겨야 합니다. 그 사이 파일이 바뀌었다면 다시 읽어 달라고 하세요.
 
 ## 작업 권한
 
 | 권한 | Gemini에서 할 수 있는 일 |
 | --- | --- |
-| `1` 읽기 전용 (기본값) | 폴더 구조 보기, 파일 검색, 내용 읽기 |
-| `2` 편집과 이미지 | 파일 만들기·수정하기, 스크린샷 읽기 |
+| `1` 읽기 전용 (기본값) | 다중 워크스페이스 조회(`list_workspaces`/`open_workspace`), 배치·아웃라인 `read`, `search`, `inspect_workspace`, `git` 읽기, `load_skill` |
+| `2` 편집과 이미지 | 파일 만들기·수정하기(`write`/`edit`/`apply_patch`), 체크포인트 롤백(`checkpoint_list`/`checkpoint_restore`), 이미지 검사(`view_image`/`inspect_image`) |
 | `3` 편집, 이미지, Bash `full` | 셸 명령으로 빌드·테스트·스크린샷 캡처 실행 |
+| `4` 편집, 이미지, Bash `safe` | 허용 목록(빌드·테스트·린트·타입체크 등) 명령만 안전하게 실행 (임의 셸 명령 차단) |
 
 권한을 바꾸려면 기존 런처를 종료하세요. `npm start -- setup --state-dir "/절대/경로/새-인증-폴더"`로 시작해 새 권한을 고르고 Gemini에 다시 등록하세요. 인증 폴더는 프로젝트 밖에 두세요. Windows에서는 `%LOCALAPPDATA%` 바로 아래에 둡니다.
 
@@ -114,9 +117,23 @@ Bash는 내 컴퓨터의 실행 계정과 같은 파일·네트워크 권한으�
 
    나중에는 “`get_latest_visual_qa`로 최근 Drive 캡처를 보여 줘”라고 요청하세요. 링크를 열려면 Drive 폴더의 공유 권한이 필요합니다. Gemini에 화면 내용을 물어볼 때는 채팅의 **Add files → Add from Drive**에서 WebP를 첨부하거나, 링크에서 파일을 내려받아 채팅에 올리세요. [Gemini 파일 첨부 안내](https://support.google.com/gemini/answer/14903178)
 
-### 로컬에서 화면 캡처하기
+### 로컬에서 화면 캡처하기 및 풀 Visual QA 엔진
 
 예제의 [로컬 캡처 절차](examples/visual-qa/#local-screenshots)를 따르면 프로젝트에 저장된 WebP를 `view_image`로 열거나 Gemini 채팅에 직접 첨부할 수 있습니다.
+
+`--visual-qa-full` 옵션을 켜면 디스크 기반 작업 큐(`list_workspace_jobs`, `get_workspace_job`, `cancel_workspace_job`), Playwright `builtin-web` / `command` 어댑터, WebP 정규화 및 픽셀 `diffRatio` 비교, 콘솔·페이지 오류 및 가로 오버플로 `runtimeAudit`, Google Drive 보관 정책까지 포함된 풀 Visual QA 엔진을 사용할 수 있습니다. `playwright`와 `sharp`는 선택적 의존성(`optionalDependencies`)으로 필요할 때 설치할 수 있습니다.
+
+## 고급 옵션 (다중 워크스페이스 · 진단 · 선택형 확장)
+
+`serve` 명령은 다음 추가 옵션을 지원합니다.
+
+- **다중 워크스페이스**: `--workspace "/path/a" --workspace "/path/b"`처럼 반복 지정 가능
+- **Safe Bash & 체크포인트**: `--write --bash-safe`, `--checkpoint-dir "/private/checkpoints"`
+- **스킬 카탈로그 & 진단**: `--skills-config "/private/skills.json"`, `--diagnostics-log "/private/diag.jsonl"` (기본 번들 스킬: `skills/visual-qa/`, `skills/gemini-frontend-design/`). 백엔드 `/healthz` 엔드포인트는 Bearer 인증으로 상태·기능·작업 큐 현황을 반환합니다.
+- **선택형 고급 확장 (기본 비활성화)**:
+  - `--codex-debate-config PATH`: 독립 읽기 전용 Codex 리뷰(`codex_debate`, `get_codex_debate`, `cancel_codex_debate`)
+  - `--codex-task-config PATH`: 로컬 Codex 구현 작업 위임 및 Git 게시(`run_codex_task`, `apply_job_changes`, `git_publish`, `--write` 필요)
+  - `--execution-config PATH`: 오프라인 격리 VM 검증 프리셋·명령 실행 및 리뷰 diff 적용(`run_validation_preset`, `run_workspace_command`, `apply_vm_review_diff`)
 
 ## 터미널에서 연결
 

@@ -26,6 +26,10 @@
     "minimatch": "11.0.11",
     "zod": "^4.6.7"
   },
+  "optionalDependencies": {
+    "playwright": "^1.52.0",
+    "sharp": "^0.34.1"
+  },
   "devDependencies": {
     "@types/express": "^5.0.3",
     "@types/node": "^24.0.0",

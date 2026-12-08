@@ -1,313 +1,327 @@
 import path from "node:path";
-import { StringDecoder } from "node:string_decoder";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import metadata from "../package.json" with { type: "json" };
-import { runBash } from "./bashOps.js";
-import { DEFAULT_BLOCKED_GLOBS, MAX_BASH_TIMEOUT_MS, type WorkspaceConfig } from "./config.js";
-import { editTextFile, listFiles, repoTree, sha256, writeTextFile } from "./fsOps.js";
-import { PathGuard, WorkspaceError, WorkspaceManager, sharedGeminiBlockedGlobs } from "./guard.js";
-import { viewWorkspaceImage } from "./imageOps.js";
+import { DEFAULT_ANALYSIS_LIMITS } from "./analysis/types.js";
+import { DEFAULT_BLOCKED_GLOBS, MAX_BASH_TIMEOUT_MS, type BashMode, type CheckpointConfig, type WorkspaceConfig } from "./config.js";
+import { createWorkspaceCheckpoints } from "./extensions/checkpoint.js";
+import type { GeminiCodexDebate } from "./extensions/geminiCodexDebate.js";
+import type { GeminiCodexTasks } from "./extensions/geminiCodexTasks.js";
+import type { GeminiJobs } from "./extensions/geminiJobs.js";
+import { loadPublishedSkills } from "./extensions/skillsCatalog.js";
+import { PathGuard, WorkspaceError, WorkspaceManager, sharedGeminiBlockedGlobs, type WorkspaceRegistry } from "./guard.js";
 import { pathRedactions, redactPathsDeep, redactPathsInText } from "./pathLabels.js";
-import { readBoundedText } from "./readBounded.js";
 import { redactSensitiveText, redactStructured } from "./redact.js";
-import type { createVisualQa } from "./visualQa.js";
+import { registerBashTool, type BashTerminationObserver } from "./tools/bash.js";
+import { boundTaggedBatchRead } from "./tools/batchRead.js";
+import { registerCheckpointTools, type CheckpointJournal } from "./tools/checkpoint.js";
+import { registerCodexTaskTools } from "./tools/codexTasks.js";
+import type { RegisterTool, ToolHandler } from "./tools/contracts.js";
+import { registerGeminiDebateTools } from "./tools/debate.js";
+import { registerFileMutationTools, registerReadTool } from "./tools/files.js";
+import { registerGeminiJobTools, registerGeminiReviewApplyTool } from "./tools/geminiJobs.js";
+import { registerGitTools } from "./tools/git.js";
+import { registerImageTools } from "./tools/images.js";
+import { registerVisualQaTools } from "./tools/visualQa.js";
+import { registerWorkspaceTools } from "./tools/workspace.js";
 import type { DriveResult } from "./visualDrive.js";
-import { MAX_EDIT_HUNKS } from "./textEdits.js";
+import type { createVisualQa } from "./visualQa.js";
+import type { VisualQa } from "./visualQa/runner.js";
+import { workspaceProjects, type WorkspaceCatalogEntry } from "./workspaceCatalog.js";
 
 export interface ServerOptions {
   root: string;
+  roots?: readonly string[];
+  workspaceCatalog?: readonly WorkspaceCatalogEntry[];
   write: boolean;
+  writableRoots?: readonly string[];
+  bashMode?: BashMode;
   bashFull: boolean;
+  bashFullRoots?: readonly string[];
+  maxBashTimeoutMs?: number;
   images: boolean;
+  analysisEnabled?: boolean;
+  checkpoints?: readonly CheckpointConfig[];
+  checkpointRestoreRoots?: readonly string[];
+  checkpointStore?: CheckpointJournal;
+  skillCatalogFile?: string;
+  workspaceRegistry?: WorkspaceRegistry;
   requestSignal?: AbortSignal;
+  recordBashTermination?: BashTerminationObserver;
   visualQa?: ReturnType<typeof createVisualQa>;
+  visualQaRunner?: VisualQa;
+  visualQaRoots?: readonly string[];
+  codexDebate?: GeminiCodexDebate;
+  codexTasks?: GeminiCodexTasks;
+  vmJobs?: GeminiJobs;
+  allowGuestCommand?: boolean;
+  hasExternalJobPolling?: boolean;
+  registerExtensions?: (ctx: {
+    register: RegisterTool;
+    config: WorkspaceConfig;
+    guard: PathGuard;
+    workspaces: WorkspaceManager;
+    checkpointStore?: CheckpointJournal;
+    requestSignal?: AbortSignal;
+  }) => void;
 }
 
-const annotationsRead = { readOnlyHint: true, openWorldHint: false };
+const annotationsRead = { readOnlyHint: true, openWorldHint: false, destructiveHint: false };
 const annotationsWrite = { readOnlyHint: false, destructiveHint: true, openWorldHint: false };
-const workspaceId = z.string().min(1).optional().describe("Workspace ID from list_workspaces.");
-const relativeFile = z.string().min(1).max(4096).describe("File path relative to the workspace root.");
-const digest = z.string().regex(/^[a-f0-9]{64}$/).describe("The full-file SHA-256 returned by read.");
-const imageSchema = z.object({ workspace_id: workspaceId, path: relativeFile });
-const imageLimit = z.number().int().min(4096).max(2_000_000).optional();
-
-function clipUtf8(text: string, limit: number): string {
-  const bytes = Buffer.from(text);
-  return bytes.length <= limit ? text : new StringDecoder("utf8").write(bytes.subarray(0, limit));
-}
-
-function codeBlock(text: string): string {
-  const ticks = (text.match(/`{3,}/g) ?? []).reduce((max, run) => Math.max(max, run.length + 1), 3);
-  const fence = "`".repeat(ticks);
-  return [fence + "text", text, fence].join("\n");
-}
 
 export function createFutureWorkerServer(options: ServerOptions): McpServer {
-  if (options.visualQa && (!options.write || !options.bashFull)) throw new Error("Visual QA requires write and full Bash access.");
-  if (options.bashFull && !options.write) throw new Error("Full Bash requires write permission.");
+  const effectiveBashMode: BashMode = options.bashMode ?? (options.bashFull ? "full" : "off");
+  const isFullBash = effectiveBashMode === "full";
+  const isSafeBash = effectiveBashMode === "safe";
+  if (options.visualQa && (!options.write || !isFullBash)) {
+    throw new Error("Visual QA requires write and full Bash access.");
+  }
+  if (isFullBash && !options.write) throw new Error("Full Bash requires write permission.");
+  if (isSafeBash && !options.write) throw new Error("Safe Bash requires write permission.");
+
+  const allowedRoots = options.roots?.length ? [...new Set([options.root, ...options.roots])] : [options.root];
+  const writableRoots = options.write
+    ? (options.writableRoots?.length ? [...options.writableRoots] : allowedRoots)
+    : [];
+  const bashFullRoots = options.bashFullRoots?.length ? [...options.bashFullRoots] : undefined;
   const contextDir = ".ai-bridge";
   const config: WorkspaceConfig = {
-    defaultRoot: options.root, allowedRoots: [options.root],
+    defaultRoot: options.root,
+    allowedRoots,
+    workspaceCatalog: options.workspaceCatalog,
     blockedGlobs: sharedGeminiBlockedGlobs([
       ...DEFAULT_BLOCKED_GLOBS,
       "**/.future-worker", "**/.future-worker/**", "**/.ssh", "**/.ssh/**",
       "**/.npmrc", "**/.netrc", "**/.git-credentials", "**/id_ecdsa*", "**/.future-worker-write-*"
     ], contextDir),
-    contextDir, exposeAbsolutePaths: false, geminiProfile: true,
-    geminiWritableRoots: options.write ? [options.root] : [],
+    contextDir,
+    exposeAbsolutePaths: false,
+    geminiProfile: true,
+    geminiMode: options.write ? "full" : "standard",
+    geminiFileTools: "batch",
+    geminiWritableRoots: writableRoots,
+    geminiBashFullRoots: bashFullRoots,
+    geminiCheckpointRestoreRoots: options.checkpointRestoreRoots ?? (options.checkpoints?.length ? writableRoots : undefined),
+    visualQaRoots: options.visualQaRoots,
+    checkpoints: options.checkpoints,
+    skillCatalogFile: options.skillCatalogFile,
+    geminiExecution: Boolean(options.vmJobs),
+    geminiCommand: Boolean(options.vmJobs && options.allowGuestCommand),
+    geminiCodexDebate: Boolean(options.codexDebate),
+    geminiCodexTasks: Boolean(options.codexTasks),
+    geminiGitPublish: Boolean(options.codexTasks?.hasGitPublish),
+    imageViewer: options.images,
     writeMode: options.write ? "workspace" : "off",
-    bashMode: options.bashFull ? "full" : "off",
-    geminiBashScope: options.bashFull ? "full" : undefined,
-    bashRuntime: "native-bash", bashTranscript: "full", requireBashSession: false, inheritEnv: false,
-    maxBashTimeoutMs: MAX_BASH_TIMEOUT_MS, maxOutputBytes: 64_000, maxReadBytes: 64_000, maxWriteBytes: 1_000_000
+    bashMode: effectiveBashMode,
+    geminiBashScope: isFullBash ? "full" : isSafeBash ? "workspace" : undefined,
+    bashRuntime: "native-bash",
+    bashTranscript: "full",
+    requireBashSession: false,
+    inheritEnv: false,
+    maxBashTimeoutMs: Math.min(options.maxBashTimeoutMs ?? MAX_BASH_TIMEOUT_MS, MAX_BASH_TIMEOUT_MS),
+    maxOutputBytes: 64_000,
+    maxReadBytes: 64_000,
+    maxWriteBytes: 1_000_000,
+    maxSearchResults: 200,
+    analysisEnabled: options.analysisEnabled ?? true,
+    analysisLimits: DEFAULT_ANALYSIS_LIMITS
   };
+
   const guard = new PathGuard(config);
-  const workspaces = new WorkspaceManager(config);
+  const workspaces = new WorkspaceManager(config, options.workspaceRegistry);
   const paths = pathRedactions(config);
+  const checkpointStore = options.checkpointStore ?? createWorkspaceCheckpoints(config, guard);
+  const publishedSkills = config.skillCatalogFile ? loadPublishedSkills(config) : undefined;
+  const projects = workspaceProjects(config.allowedRoots, config.workspaceCatalog);
+
   const server = new McpServer({ name: "Future Worker", version: metadata.version }, {
-    instructions: "Use list_workspaces to find the workspace ID. Use tree, search, and read to inspect files. For edits, pass the complete SHA-256 from read. If run_visual_qa is available, use it to publish screenshots. If it returns running, retry with the same operation_id for the Google Drive links. For pixel review, ask the user to attach the WebP files in Gemini. Use get_latest_visual_qa for a previous published run. The view_image tool reads an existing workspace file."
+    instructions: [
+      "Use list_workspaces to find available workspace IDs and permissions. Use open_workspace, tree, search, inspect_workspace, and git to explore.",
+      "Use read with path for one file or files for batch reads and outlines. For edits, pass the full-file SHA-256 from read to edit, write, or apply_patch.",
+      "If checkpoint tools are available, use checkpoint_list and checkpoint_restore (dry_run first) to roll back protected writes.",
+      "If run_visual_qa is available, use it to publish screenshots to Google Drive and get_latest_visual_qa for the latest run. Use view_image to inspect workspace images."
+    ].join(" ")
   });
 
-  function result(text: string, fields: Record<string, unknown>) {
-    return {
-      content: [{ type: "text" as const, text: redactSensitiveText(redactPathsInText(text, paths)) }],
-      structuredContent: redactStructured(redactPathsDeep(fields, paths))
-    };
+  function sanitizeResult(res: any, toolName: string): CallToolResult {
+    if (!res || typeof res !== "object") return res;
+    if (Array.isArray(res.content)) {
+      res.content = res.content.map((item: any) =>
+        item?.type === "text" && typeof item.text === "string"
+          ? { ...item, text: redactSensitiveText(redactPathsInText(item.text, paths)) }
+          : item
+      );
+    }
+    if (res.structuredContent && typeof res.structuredContent === "object") {
+      res.structuredContent = redactStructured(redactPathsDeep(res.structuredContent, paths));
+    }
+    if (toolName === "read" && Array.isArray(res.structuredContent?.files)) {
+      boundTaggedBatchRead(res);
+    }
+    return res;
   }
 
-  function register<Shape extends z.ZodRawShape>(
-    name: string, description: string, shape: Shape, annotations: typeof annotationsRead,
-    handler: (args: z.output<z.ZodObject<Shape>>, signal: AbortSignal) => CallToolResult | Promise<CallToolResult>
-  ) {
-    const schema = z.object(shape);
-    server.registerTool<z.ZodType, z.ZodType>(name, { description, inputSchema: schema, annotations }, async (args, extra) => {
+  const registeredNames = new Set<string>();
+  const register: RegisterTool = (name, toolOptions, handler: ToolHandler) => {
+    registeredNames.add(name);
+    const rawShape = (toolOptions.inputSchema ?? {}) as z.ZodRawShape;
+    const schema = z.object(rawShape);
+    server.registerTool<z.ZodType, z.ZodType>(name, {
+      title: toolOptions.title as string | undefined,
+      description: (toolOptions.description as string | undefined) ?? name,
+      inputSchema: schema,
+      annotations: (toolOptions.annotations as typeof annotationsRead | undefined) ?? annotationsRead
+    }, async (args, extra) => {
       try {
         const signal = options.requestSignal ? AbortSignal.any([options.requestSignal, extra.signal]) : extra.signal;
         signal.throwIfAborted();
-        return await handler(schema.parse(args), signal);
+        const parsed = schema.parse(args ?? {});
+        const output = await handler(parsed, signal);
+        return sanitizeResult(output, name);
       } catch (error) {
-        const message = error instanceof WorkspaceError ? error.message : "The workspace operation failed. Check the path and local permissions.";
-        return { ...result(message, {}), isError: true };
+        const message = error instanceof WorkspaceError
+          ? error.message
+          : "The workspace operation failed. Check the path and local permissions.";
+        return {
+          ...sanitizeResult({
+            content: [{ type: "text" as const, text: message }],
+            structuredContent: { error: message }
+          }, name),
+          isError: true
+        };
       }
     });
-  }
+  };
 
-  function describeWorkspace(id?: string) {
-    const workspace = workspaces.getWorkspace(id);
-    return {
-      workspace_id: workspace.id,
-      name: path.basename(workspace.root),
-      write_access: options.write,
-      bash_mode: options.bashFull ? "full" : "off",
-      image_access: options.images
-    };
-  }
+  const requiresId = workspaces.requiresWorkspaceId();
+  const workspaceIdSchema = requiresId
+    ? z.string().min(1).describe("Explicit workspace ID from list_workspaces.")
+    : z.string().min(1).optional().describe("Workspace ID from list_workspaces.");
+  const toolCtx = { config, guard, workspaces };
 
-  register("list_workspaces", "List the workspace made available to Gemini and its permissions.", {}, annotationsRead, () => {
-    const project = describeWorkspace();
-    return result(`${project.name} (${project.workspace_id})\nWrite: ${project.write_access}\nBash: ${project.bash_mode}\nImages: ${project.image_access}`, { available_roots: [project] });
-  });
-
-  register("open_workspace", "Confirm the workspace and its permissions.", { workspace_id: workspaceId }, annotationsRead, (args) => {
-    const project = describeWorkspace(args.workspace_id);
-    return result(`${project.name} (${project.workspace_id})`, project);
-  });
-
-  register("tree", "Show the workspace directory tree.", {
-    workspace_id: workspaceId, path: relativeFile.optional(), max_depth: z.number().int().min(1).max(8).default(3),
-    max_entries: z.number().int().min(1).max(500).default(150)
-  }, annotationsRead, async (args) => {
-    const workspace = workspaces.getWorkspace(args.workspace_id);
-    const tree = await repoTree(config, guard, workspace, { path: args.path, maxDepth: args.max_depth, maxEntries: args.max_entries, includeHidden: false });
-    return result(tree.text, { ...tree, workspace_id: workspace.id });
-  });
-
-  register("search", "Find literal text in workspace files. Narrow the root or glob to extend a search.", {
-    workspace_id: workspaceId, query: z.string().min(1).max(1024), root: relativeFile.optional(), glob: z.string().max(256).optional(),
-    max_results: z.number().int().min(1).max(200).default(50)
-  }, annotationsRead, async (args, signal) => {
-    const workspace = workspaces.getWorkspace(args.workspace_id);
-    const fileLimit = 2_000;
-    const byteLimit = 32 * 1024 * 1024;
-    const files = await listFiles(guard, workspace, { root: args.root, glob: args.glob, includeHidden: false,
-      excludeExplorationNoise: true, prioritizeExploration: true, maxFiles: fileLimit + 1, signal });
-    const matches: Array<{ path: string; line: number; text: string }> = [];
-    let remainingBytes = byteLimit;
-    let truncated = files.length > fileLimit;
-    let skipped = 0;
-    fileLoop: for (const file of files.slice(0, fileLimit)) {
-      signal.throwIfAborted();
-      if (remainingBytes <= 0) {
-        truncated = true;
-        break;
-      }
-      try {
-        const resolved = guard.resolve(workspace, file);
-        const limit = Math.min(remainingBytes, 512 * 1024);
-        const source = await readBoundedText(guard, workspace, resolved.absPath, resolved.relPath, limit).catch(error => {
-          remainingBytes -= limit;
-          throw error;
-        });
-        remainingBytes -= source.bytes;
-        const lines = redactSensitiveText(source.text).split(/\r?\n/);
-        for (const [index, line] of lines.entries()) {
-          if (!line.includes(args.query)) continue;
-          if (matches.length === args.max_results) {
-            truncated = true;
-            break fileLoop;
-          }
-          matches.push({ path: file, line: index + 1, text: clipUtf8(line, 400) });
-        }
-      } catch {
-        skipped++;
-      }
-    }
-    const lines = matches.map(match => `${match.path}:${match.line}: ${match.text}`);
-    if (!lines.length) lines.push("No matches in the searched files.");
-    if (truncated) lines.push("Search reached its budget. Use a narrower path, glob, or query.");
-    if (skipped) lines.push(`Skipped ${skipped} unreadable, binary, oversized, or changed files.`);
-    return result(lines.join("\n"), { workspace_id: workspace.id, matches, truncated, skipped });
-  });
-
-  register("read", "Read UTF-8 text and return its SHA-256 for safe edits. Use start_line and end_line for large previews.", {
-    workspace_id: workspaceId, path: relativeFile, start_line: z.number().int().min(1).default(1),
-    end_line: z.number().int().min(1).optional(), max_bytes: z.number().int().min(1024).max(config.maxReadBytes).default(16_000)
-  }, annotationsRead, async (args) => {
-    const workspace = workspaces.getWorkspace(args.workspace_id);
-    const resolved = guard.resolve(workspace, args.path);
-    const { text, bytes } = await readBoundedText(guard, workspace, resolved.absPath, resolved.relPath, config.maxWriteBytes);
-    const lines = redactSensitiveText(text).split(/\r?\n/);
-    const end = Math.min(args.end_line ?? lines.length, lines.length);
-    if (args.start_line > end) throw new WorkspaceError("The selected line range is empty.");
-    const output: string[] = [];
-    let available = args.max_bytes;
-    let endLine = args.start_line - 1;
-    let clippedLine = false;
-    for (let lineNumber = args.start_line; lineNumber <= end; lineNumber++) {
-      const line = `${lineNumber} | ${lines[lineNumber - 1]}`;
-      const clipped = clipUtf8(line, available);
-      if (!clipped || (output.length && clipped !== line)) break;
-      output.push(clipped);
-      clippedLine = clipped !== line;
-      available -= Buffer.byteLength(clipped) + 1;
-      endLine = lineNumber;
-      if (available <= 0 || clippedLine) break;
-    }
-    const preview = output.join("\n");
-    const hash = sha256(text);
-    const truncated = args.start_line > 1 || endLine < lines.length || clippedLine;
-    const ending = text.includes("\r\n") ? (/(?<!\r)\n/.test(text) ? "mixed" : "CRLF") : text.includes("\n") ? "LF" : "none";
-    return result(`${resolved.relPath}\nSHA-256: ${hash}\nLines ${args.start_line}–${endLine} of ${lines.length}\n${truncated ? "Preview limited.\n" : ""}${codeBlock(preview)}`,
-      { workspace_id: workspace.id, path: resolved.relPath, text: preview, bytes, sha256: hash, start_line: args.start_line,
-        end_line: endLine, total_lines: lines.length, line_ending: ending, truncated });
-  });
+  // Register core tools
+  registerReadTool(register, toolCtx, workspaceIdSchema);
+  registerGitTools(register, toolCtx, workspaceIdSchema);
 
   if (options.write) {
-    register("write", "Create a file. To overwrite an existing file, supply its current full-file SHA-256.", {
-      workspace_id: workspaceId, path: relativeFile, content: z.string().max(config.maxWriteBytes),
-      expected_sha256: digest.optional(), create_dirs: z.boolean().default(false)
-    }, annotationsWrite, async (args) => {
-      const workspace = workspaces.getWorkspace(args.workspace_id);
-      const change = await writeTextFile(config, guard, workspace, args.path, args.content, {
-        createDirs: args.create_dirs, overwrite: args.expected_sha256 !== undefined, expectedSha256: args.expected_sha256
-      });
-      return result(`${change.existed ? "Updated" : "Created"} ${change.path}\nSHA-256: ${change.sha256}`,
-        { workspace_id: workspace.id, path: change.path, sha256: change.sha256, bytes: change.bytes, existed: change.existed });
-    });
-
-    const replacement = { old_text: z.string().min(1), new_text: z.string(), replace_all: z.boolean().optional(), expected_replacements: z.number().int().min(1).optional() };
-    register("edit", "Apply exact replacements to an existing UTF-8 file. Read the file first and provide its SHA-256.", {
-      workspace_id: workspaceId, path: relativeFile, expected_sha256: digest,
-      old_text: replacement.old_text.optional(), new_text: replacement.new_text.optional(), replace_all: replacement.replace_all,
-      expected_replacements: replacement.expected_replacements,
-      edits: z.array(z.object(replacement)).min(1).max(MAX_EDIT_HUNKS).optional()
-    }, annotationsWrite, async (args) => {
-      const singleOption = [args.old_text, args.new_text, args.replace_all, args.expected_replacements].some(value => value !== undefined);
-      if (args.edits ? singleOption : args.old_text === undefined || args.new_text === undefined) {
-        throw new WorkspaceError("Provide edits or both old_text and new_text.");
-      }
-      const workspace = workspaces.getWorkspace(args.workspace_id);
-      const edits = args.edits ?? [{ old_text: args.old_text!, new_text: args.new_text!, replace_all: args.replace_all, expected_replacements: args.expected_replacements }];
-      const change = await editTextFile(config, guard, workspace, args.path, "", "", { edits, expectedSha256: args.expected_sha256 });
-      return result(`Edited ${change.path} (${change.replacements} replacements)\nSHA-256: ${change.sha256}`,
-        { workspace_id: workspace.id, path: change.path, sha256: change.sha256, bytes: change.bytes, replacements: change.replacements });
-    });
+    registerFileMutationTools(register, toolCtx, { mutationWorkspaceId: workspaceIdSchema, checkpointStore });
   }
 
-  if (options.bashFull) {
-    register("bash", "Run one full Bash command in the approved workspace using the local service account. Use workspace-relative cwd.", {
-      workspace_id: z.string().min(1).describe("Workspace ID from list_workspaces."), command: z.string().min(1).max(16_384),
-      cwd: relativeFile.optional(), timeout_ms: z.number().int().min(1000).max(MAX_BASH_TIMEOUT_MS).optional()
-    }, { ...annotationsWrite, openWorldHint: true }, async (args, signal) => {
-      const workspace = workspaces.getWorkspace(args.workspace_id);
-      const { bashExecutable: _executable, ...run } = await runBash(config, guard, workspace, args.command, { cwd: args.cwd, timeoutMs: args.timeout_ms, signal });
-      const format = [`Exit: ${run.exitCode}`, `CWD: ${run.cwd}`];
-      if (run.terminationReason) format.push(`Termination: ${run.terminationReason}`);
-      if (run.processCleanupUnconfirmed) format.push("Process tree cleanup could not be confirmed.");
-      for (const [name, text] of [["stdout", run.stdout], ["stderr", run.stderr]]) {
-        if (text) format.push(`${name}\n${codeBlock(clipUtf8(text, 12_000))}`);
-      }
-      return result(format.join("\n"), { workspace_id: workspace.id, ...run });
-    });
+  if (checkpointStore && options.write) {
+    registerCheckpointTools(register, config, workspaces, checkpointStore);
   }
 
-  const visualQa = options.visualQa;
-  if (visualQa) {
-    function driveResult(value: DriveResult) {
-      const lines = [`Google Drive folder: ${value.folder_url}`, ...value.images.map(image => `${image.file_name}: ${image.url}`)];
-      lines.unshift(`Capture check: ${value.status}`);
-      return result(lines.join("\n"), { ...value });
-    }
-    register("run_visual_qa", "Run the operator-configured visual check and publish screenshots to private Google Drive. Use a new operation_id for a new run and reuse it for retry.", {
-      workspace_id: workspaceId,
-      operation_id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/),
-      wait_ms: z.number().int().min(0).max(8_000).default(3_000)
-    }, { ...annotationsWrite, openWorldHint: true }, async (args, signal) => {
-      workspaces.getWorkspace(args.workspace_id);
-      const value = await visualQa.submit(args.operation_id, args.wait_ms, signal);
-      return value.status === "running"
-        ? result(`Visual QA is running. Call run_visual_qa again with operation_id ${value.operation_id}.`, value)
-        : driveResult(value);
-    });
-    register("get_latest_visual_qa", "Get the folder and screenshot links for the latest published visual check in Google Drive.", {
-      workspace_id: workspaceId
-    }, { ...annotationsRead, openWorldHint: true }, async (args, signal) => {
-      workspaces.getWorkspace(args.workspace_id);
-      const value = await visualQa.latest(signal);
-      return value ? driveResult(value) : result("No Visual QA run has been published for this project yet.", { published: false });
-    });
+  if (effectiveBashMode !== "off") {
+    registerBashTool(register, toolCtx, options.requestSignal, options.recordBashTermination);
   }
 
   if (options.images) {
-    async function readImages(items: Array<z.output<typeof imageSchema>>, maxBytes = 2_000_000) {
-      let remaining = maxBytes;
-      const metadata = [];
-      const images = [];
-      for (const item of items) {
-        const workspace = workspaces.getWorkspace(item.workspace_id);
-        if (remaining <= 0) throw new WorkspaceError("Images exceed the combined byte limit.");
-        const { data, ...image } = await viewWorkspaceImage(config, guard, workspace, item.path, remaining);
-        remaining -= image.bytes;
-        metadata.push({ workspace_id: workspace.id, ...image });
-        images.push({ type: "image" as const, mimeType: image.mimeType, data });
-      }
-      const text = metadata.map(image => `${image.path} (${image.width}×${image.height}, ${image.mimeType})`).join("\n");
-      const output = result(text, { images: metadata, ...(metadata.length === 1 ? metadata[0] : {}) });
-      return { ...output, content: [...output.content, ...images] };
-    }
-    register("view_image", "Return native PNG, JPEG, GIF, or WebP image blocks from the workspace.", {
-      workspace_id: workspaceId, path: relativeFile.optional(), images: z.array(imageSchema).min(1).max(6).optional(), max_bytes: imageLimit
-    }, annotationsRead, (args) => {
-      if (args.images && (args.path || args.workspace_id) || (!args.images && !args.path)) {
-        throw new WorkspaceError("Provide a path with an optional workspace_id, or an images array.");
-      }
-      return readImages(args.images ?? [{ path: args.path!, workspace_id: args.workspace_id }], args.max_bytes);
-    });
-    register("inspect_image", "Return one image's metadata and native pixels.", { ...imageSchema.shape, max_bytes: imageLimit },
-      annotationsRead, (args) => readImages([args], args.max_bytes));
+    registerImageTools(register, toolCtx, workspaceIdSchema);
   }
+
+  const visualQa = options.visualQa;
+  const visualQaRunner = options.visualQaRunner;
+  const codexTasks = options.write ? options.codexTasks : undefined;
+  const vmJobs = options.vmJobs;
+  const usesUnifiedJobPolling = Boolean(vmJobs || codexTasks || options.hasExternalJobPolling);
+
+  if (options.codexDebate) {
+    registerGeminiDebateTools(register, workspaces, options.codexDebate, options.images, options.requestSignal);
+  }
+
+  if (codexTasks) {
+    registerCodexTaskTools(register, toolCtx, codexTasks, checkpointStore, options.requestSignal, !visualQaRunner);
+  }
+
+  if (visualQaRunner) {
+    registerVisualQaTools(
+      register,
+      workspaces,
+      visualQaRunner,
+      options.requestSignal,
+      codexTasks ? (ws, limit, status) => codexTasks.recent(ws, limit, status) : () => [],
+      { registerStandaloneJobPolling: !usesUnifiedJobPolling }
+    );
+  } else if (visualQa) {
+    function driveResult(value: DriveResult) {
+      const lines = [`Capture check: ${value.status}`, `Google Drive folder: ${value.folder_url}`,
+        ...value.images.map(image => `${image.file_name}: ${image.url}`)];
+      return { content: [{ type: "text" as const, text: lines.join("\n") }], structuredContent: { ...value } };
+    }
+    register("run_visual_qa", {
+      title: "Run Visual QA",
+      description: "Run the operator-configured visual check and publish screenshots to private Google Drive. Use a new operation_id for a new run and reuse it for retry.",
+      inputSchema: {
+        workspace_id: workspaceIdSchema,
+        operation_id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/),
+        wait_ms: z.number().int().min(0).max(8_000).default(3_000)
+      },
+      annotations: { ...annotationsWrite, openWorldHint: true }
+    }, async (args, signal) => {
+      const workspace = workspaces.getWorkspace(args.workspace_id);
+      if (workspace.root !== options.root) {
+        throw new WorkspaceError("Legacy Visual QA is only configured for the primary workspace.");
+      }
+      const value = await visualQa.submit(args.operation_id, args.wait_ms, signal!);
+      return value.status === "running"
+        ? { content: [{ type: "text" as const, text: `Visual QA is running. Call run_visual_qa again with operation_id ${value.operation_id}.` }], structuredContent: value }
+        : driveResult(value);
+    });
+    register("get_latest_visual_qa", {
+      title: "Get Latest Visual QA",
+      description: "Get the folder and screenshot links for the latest published visual check in Google Drive.",
+      inputSchema: { workspace_id: workspaceIdSchema },
+      annotations: { ...annotationsRead, openWorldHint: true }
+    }, async (args, signal) => {
+      const workspace = workspaces.getWorkspace(args.workspace_id);
+      if (workspace.root !== options.root) {
+        throw new WorkspaceError("Legacy Visual QA is only configured for the primary workspace.");
+      }
+      const value = await visualQa.latest(signal!);
+      return value
+        ? driveResult(value)
+        : { content: [{ type: "text" as const, text: "No Visual QA run has been published for this project yet." }], structuredContent: { published: false } };
+    });
+  }
+
+  if (vmJobs || codexTasks) {
+    registerGeminiJobTools(
+      register,
+      workspaces,
+      vmJobs,
+      Boolean(options.allowGuestCommand),
+      options.requestSignal,
+      codexTasks,
+      visualQaRunner
+    );
+  }
+
+  if (vmJobs && options.write) {
+    registerGeminiReviewApplyTool(register, toolCtx, vmJobs, checkpointStore);
+  }
+
+  // Allow Phase 2 / Phase 4 extensions to register additional tools cleanly
+  options.registerExtensions?.({
+    register, config, guard, workspaces, checkpointStore, requestSignal: options.requestSignal
+  });
+
+  // Register workspace discovery/search/analysis/skills tools last so hasTool() reflects all registered tools
+  registerWorkspaceTools(register, toolCtx, {
+    projects,
+    readWorkspaceId: workspaceIdSchema,
+    mutationWorkspaceId: workspaceIdSchema,
+    imagesEnabled: options.images,
+    publishedSkills,
+    checkpointStore,
+    visualQaAvailable: visualQaRunner
+      ? (ws) => visualQaRunner.available(ws)
+      : visualQa ? () => true : undefined,
+    debateCapability: options.codexDebate ? (ws) => options.codexDebate!.capability(ws) : undefined,
+    codexTaskCapability: codexTasks ? (ws) => codexTasks.capability(ws) : undefined,
+    validationCapability: vmJobs ? (ws) => vmJobs.workspaceValidation(ws) : undefined,
+    hasTool: (name) => registeredNames.has(name)
+  });
 
   return server;
 }

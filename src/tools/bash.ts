@@ -1,0 +1,246 @@
+import { StringDecoder } from "node:string_decoder";
+import { z } from "zod";
+import { GEMINI_SAFE_BASH_COMMAND_NAMES, isExpandedGeminiBash, isMacSharedWorkspaceBash, runBash, validateBashBatch, type BashResult } from "../bashOps.js";
+import { MAX_BASH_TIMEOUT_MS, type CodexProConfig } from "../config.js";
+import { CodexProError, type PathGuard, type Workspace } from "../guard.js";
+import { pathRedactions, redactPathsDeep, redactPathsInText, type PathRedactions } from "../pathLabels.js";
+import { redactSensitiveText } from "../redact.js";
+import { BASH_ANNOTATIONS, READ_ONLY_ANNOTATIONS, textResult,
+  type RegisterTool, type WorkspaceToolContext } from "./contracts.js";
+
+const GEMINI_PREVIEW_BYTES = 2048;
+const GEMINI_WORKSPACE_PREVIEW_BYTES = 8192;
+
+export type BashTerminationObserver = (outcome: {
+  reason: NonNullable<BashResult["terminationReason"]>;
+  cleanup_unconfirmed: boolean;
+  elapsed_ms: number;
+}) => void;
+
+function countTextLines(value: string | undefined): number {
+  if (!value) return 0;
+  return value.split(/\r?\n/).filter((line) => line.length > 0).length;
+}
+
+function diagnosticOutput(value: string, limit: number, paths: PathRedactions): string {
+  const redacted = redactPathsInText(value, paths);
+  const bytes = Buffer.from(redacted);
+  const clipped = bytes.length > limit;
+  const preview = clipped ? new StringDecoder("utf8").write(bytes.subarray(0, limit)) : redacted;
+  const fenceLength = (preview.match(/`{3,}/g) ?? []).reduce((longest, run) => Math.max(longest, run.length + 1), 3);
+  const fence = "`".repeat(fenceLength);
+  return [
+    fence + "text",
+    preview.endsWith("\n") ? preview.slice(0, -1) : preview,
+    fence,
+    ...(clipped ? ["[Output preview truncated.]"] : [])
+  ].join("\n");
+}
+
+function bashTextResult(config: CodexProConfig, result: Omit<Awaited<ReturnType<typeof runBash>>, "bashExecutable">): string {
+  const expanded = isExpandedGeminiBash(config);
+  const full = config.bashTranscript === "full";
+  const stdoutLines = countTextLines(result.stdout);
+  const stderrLines = countTextLines(result.stderr);
+  const lines = [
+    "# Bash",
+    "",
+    `\`${result.command}\``,
+    "",
+    `CWD: ${result.cwd.replace(/[\r\n]/g, " ")}`,
+    `Exit: ${result.exitCode}${result.signal ? ` (${result.signal})` : ""}`,
+    ...(expanded && result.terminationReason ? [`Termination: ${result.terminationReason}`] : []),
+    ...(expanded && result.processCleanupUnconfirmed ? ["Process tree cleanup could not be confirmed."] : []),
+    `Duration: ${result.durationMs} ms`,
+    `Output: stdout ${stdoutLines} line${stdoutLines === 1 ? "" : "s"}, stderr ${stderrLines} line${stderrLines === 1 ? "" : "s"}.`
+  ];
+  if (!full && config.bashTranscriptExplicit) {
+    lines.push("", "Compact transcript selected. A full transcript includes output lines.");
+  } else {
+    const paths = pathRedactions(config);
+    const previewBytes = expanded ? GEMINI_WORKSPACE_PREVIEW_BYTES : GEMINI_PREVIEW_BYTES;
+    const limit = full ? config.maxOutputBytes : Math.min(config.maxOutputBytes, previewBytes);
+    if (result.stdout) lines.push("", "## stdout", "", diagnosticOutput(result.stdout, limit, paths));
+    if (result.stderr) lines.push("", "## stderr", "", diagnosticOutput(result.stderr, limit, paths));
+  }
+  return lines.join("\n");
+}
+
+function expandedBashPaths(config: CodexProConfig, workspace?: { id: string; root: string }): PathRedactions {
+  const paths = pathRedactions(config, workspace);
+  if (process.platform !== "win32") return paths;
+  const variants: PathRedactions = [];
+  for (const [absolute, label] of paths) {
+    const drivePath = /^([a-z]):[\\/](.*)$/i.exec(absolute);
+    if (!drivePath) continue;
+    const [, drive, tail] = drivePath;
+    const slash = tail.replaceAll("\\", "/");
+    variants.push([`${drive}:/${slash}`, label], [`/${drive}/${slash}`, label]);
+  }
+  return [...paths, ...variants].sort(([a], [b]) => b.length - a.length);
+}
+
+type BashBatchReason = NonNullable<BashResult["terminationReason"]> | "start_failed";
+type BashBatchEntry = {
+  index: number;
+  command: string;
+  status: "ok" | "failed" | "skipped";
+  exit_code: number | null;
+  reason?: BashBatchReason;
+  elapsed_ms?: number;
+  stdout?: string;
+  stderr?: string;
+  truncated?: boolean;
+  cleanup_unconfirmed?: true;
+};
+
+async function bashBatchResult(
+  config: CodexProConfig, guard: PathGuard, workspace: Workspace, commands: readonly string[],
+  options: { cwd?: string; timeoutMs?: number; signal?: AbortSignal }, recordTermination?: BashTerminationObserver
+) {
+  const directory = validateBashBatch(config, guard, workspace, commands, options.cwd);
+  const start = performance.now();
+  const timeoutMs = options.timeoutMs ?? Math.min(30_000, config.maxBashTimeoutMs);
+  const batch = { deadline: start + timeoutMs, remainingOutputBytes: config.maxOutputBytes, directory };
+  const paths = expandedBashPaths(config, workspace);
+  let previewBytes = Math.min(config.maxOutputBytes, GEMINI_WORKSPACE_PREVIEW_BYTES);
+  const results: BashBatchEntry[] = [];
+  let stopped = false;
+  const preview = (value: string) => {
+    const bytes = Buffer.from(redactPathsInText(value, paths));
+    const clipped = new StringDecoder("utf8").write(bytes.subarray(0, previewBytes));
+    const used = Buffer.byteLength(clipped);
+    previewBytes -= used;
+    return { value: clipped, truncated: used < bytes.length };
+  };
+  const pendingStopReason = (): BashBatchReason | undefined => {
+    if (options.signal?.aborted) return "aborted";
+    if (performance.now() >= batch.deadline) return "timeout";
+    if (batch.remainingOutputBytes <= 0) return "output_limit";
+    return undefined;
+  };
+  for (const [index, command] of commands.entries()) {
+    const entry = { index, command: redactPathsInText(redactSensitiveText(command), paths) };
+    const reason = stopped ? undefined : pendingStopReason();
+    if (stopped || reason) {
+      results.push({ ...entry, status: "skipped", exit_code: null, ...(reason && { reason }) });
+      stopped = true;
+      continue;
+    }
+
+    try {
+      const result = await runBash(config, guard, workspace, command, { ...options, batch });
+      const stdout = preview(result.stdout);
+      const stderr = preview(result.stderr);
+      const cleanupUnconfirmed = result.processCleanupUnconfirmed === true;
+      if (result.terminationReason) recordTermination?.({ reason: result.terminationReason,
+        cleanup_unconfirmed: cleanupUnconfirmed, elapsed_ms: result.durationMs });
+      const succeeded = result.exitCode === 0 && !result.terminationReason;
+      results.push({ ...entry, status: succeeded ? "ok" : "failed", exit_code: result.exitCode,
+        ...(result.terminationReason && { reason: result.terminationReason }), elapsed_ms: result.durationMs,
+        stdout: stdout.value, stderr: stderr.value, truncated: result.truncated || stdout.truncated || stderr.truncated,
+        ...(cleanupUnconfirmed && { cleanup_unconfirmed: true }) });
+      stopped = !succeeded;
+    } catch {
+      results.push({ ...entry, status: "failed", exit_code: null, reason: pendingStopReason() ?? "start_failed" });
+      stopped = true;
+    }
+  }
+
+  const status = stopped ? "failed" : "ok";
+  const elapsedMs = Math.round(performance.now() - start);
+  const lines = [`# Bash batch: ${status}`, `Duration: ${elapsedMs} ms (execution limit: ${timeoutMs} ms)`];
+  const showOutput = config.bashTranscript === "full" || !config.bashTranscriptExplicit;
+  for (const entry of results) {
+    const exit = entry.exit_code === null ? "" : ` (exit ${entry.exit_code})`;
+    lines.push("", `## ${entry.index + 1}. ${entry.status}${exit}`, entry.command);
+    if (entry.reason) lines.push(`Reason: ${entry.reason}`);
+    if (entry.cleanup_unconfirmed) lines.push("Process tree cleanup could not be confirmed.");
+    if (showOutput) {
+      if (entry.stdout) lines.push("### stdout", diagnosticOutput(entry.stdout, GEMINI_WORKSPACE_PREVIEW_BYTES, []));
+      if (entry.stderr) lines.push("### stderr", diagnosticOutput(entry.stderr, GEMINI_WORKSPACE_PREVIEW_BYTES, []));
+      if (entry.truncated) lines.push("[Output preview truncated.]");
+    }
+  }
+  return textResult(lines.join("\n"), { workspace_id: workspace.id, status, elapsed_ms: elapsedMs, timeout_ms: timeoutMs, results });
+}
+
+export function registerBashTool(
+  register: RegisterTool, { config, guard, workspaces }: WorkspaceToolContext,
+  requestSignal?: AbortSignal, recordTermination?: BashTerminationObserver
+): void {
+  const expanded = isExpandedGeminiBash(config);
+  const diagnostics = config.geminiProfile && !expanded;
+  const acceptsBatch = isMacSharedWorkspaceBash(config);
+  const command = z.string().min(1).max(16_384).describe("Command to run.");
+  const scopedFull = Boolean(config.geminiBashFullRoots?.length);
+  register("bash",
+    {
+      title: "Bash",
+      description: diagnostics
+        ? `Run one of these fixed workspace diagnostics: ${GEMINI_SAFE_BASH_COMMAND_NAMES.join(", ")}. Use cwd to select a directory relative to the registered workspace. Use tree to list files.`
+        : expanded && config.geminiBashScope === "full"
+        ? "Run a host shell command in an operator-approved writable workspace. Specify the workspace ID and a workspace-relative cwd."
+        : scopedFull
+        ? `Check the Bash mode in list_workspaces. Use command for one host shell command in a full workspace, or an allowlisted check in a safe workspace.${acceptsBatch ? " Use commands for a batch of up to four allowlisted checks." : ""}`
+        : acceptsBatch
+        ? "Run allowlisted checks in an operator-approved writable workspace. Provide either one command (command) or one to four commands in order (commands). A batch shares one execution timeout and stops after the first failure."
+        : "Run an allowlisted build, test, or visual QA command in an operator-approved writable workspace. Run each command separately.",
+      inputSchema: {
+        workspace_id: z.string().min(1).describe("Explicit workspace ID from list_workspaces."),
+        ...(acceptsBatch ? {
+          command: command.optional(),
+          commands: z.array(z.string().min(1).max(1024)).min(1).max(4).optional()
+            .describe("Ordered allowlisted commands sharing one cwd and execution timeout. Use in place of command.")
+        } : { command }),
+        cwd: z.string().optional().describe("Working directory relative to workspace root. Default: ."),
+        timeout_ms: z
+          .number()
+          .int()
+          .min(1000)
+          .max(Math.min(config.maxBashTimeoutMs, MAX_BASH_TIMEOUT_MS))
+          .optional()
+          .describe(`Timeout in milliseconds. Default: ${Math.min(30_000, config.maxBashTimeoutMs)}. Max: ${config.maxBashTimeoutMs}.`)
+      },
+      annotations: diagnostics ? READ_ONLY_ANNOTATIONS : BASH_ANNOTATIONS
+    },
+    async (args, toolSignal) => {
+      const signal = requestSignal && toolSignal ? AbortSignal.any([requestSignal, toolSignal]) : requestSignal ?? toolSignal;
+      const windows = process.platform === "win32";
+      try {
+        const workspace = workspaces.getWorkspace(args.workspace_id);
+        if (acceptsBatch) {
+          if ((args.command === undefined) === (args.commands === undefined)) {
+            throw new CodexProError("Provide exactly one of command or commands.");
+          }
+          if (args.commands) return await bashBatchResult(config, guard, workspace, args.commands, {
+            cwd: args.cwd, timeoutMs: args.timeout_ms, signal
+          }, recordTermination);
+        }
+        const result = await runBash(config, guard, workspace, String(args.command ?? ""), {
+          cwd: args.cwd,
+          timeoutMs: args.timeout_ms,
+          ...(expanded && { signal })
+        });
+        if (expanded) {
+          if (result.terminationReason) {
+            recordTermination?.({ reason: result.terminationReason,
+              cleanup_unconfirmed: result.processCleanupUnconfirmed === true, elapsed_ms: result.durationMs });
+          }
+          const { bashExecutable: _executable, ...visible } = result;
+          const safe = redactPathsDeep({ workspace_id: workspace.id, root: workspace.root, ...visible },
+            expandedBashPaths(config, workspace), windows);
+          return textResult(bashTextResult(config, safe), { ...safe, bash_session_id: safe.bashSessionId ?? null });
+        }
+        const { bashExecutable: _executable, ...visible } = result;
+        return textResult(bashTextResult(config, visible), {
+          workspace_id: workspace.id, root: workspace.root, ...visible, bash_session_id: visible.bashSessionId ?? null
+        });
+      } catch (error) {
+        if (!expanded || !(error instanceof Error)) throw error;
+        const message = redactPathsInText(error.message, expandedBashPaths(config), windows);
+        throw new CodexProError(message, error instanceof CodexProError ? error.failureKind : undefined);
+      }
+    }
+  );
+}

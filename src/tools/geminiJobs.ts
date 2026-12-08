@@ -1,0 +1,242 @@
+import { z } from "zod";
+import { invalidateWorkspaceAnalysis } from "../analysis/index.js";
+import { GEMINI_VM_TIMEOUTS, type GeminiJobs } from "../extensions/geminiJobs.js";
+import { CODEX_TASK_JOB_ID, type GeminiCodexTasks } from "../extensions/geminiCodexTasks.js";
+import { VISUAL_JOB_ID, type VisualQa } from "../visualQa/runner.js";
+import { visualJobResult } from "./visualQa.js";
+import { codexTaskResult } from "./codexTasks.js";
+import { applyGeminiReviewPatch, MAX_GEMINI_PATCH_PATHS } from "../extensions/geminiPatch.js";
+import { sha256 } from "../fsOps.js";
+import { CodexProError, type Workspace, type WorkspaceManager } from "../guard.js";
+import type { CheckpointJournal } from "./checkpoint.js";
+import {
+  HANDOFF_WRITE_ANNOTATIONS, LOCAL_WRITE_ANNOTATIONS, READ_ONLY_ANNOTATIONS, WORKSPACE_ID_DESCRIPTION, textResult,
+  type RegisterTool, type WorkspaceToolContext
+} from "./contracts.js";
+import { assertWriteToolAllowed } from "./files.js";
+import { clampedJobWait, isPending, jobIssueText, jobProgressText, jobSubmissionText, waitMilliseconds, waitSignal } from "./jobWait.js";
+
+type WorkspaceJob = ReturnType<GeminiJobs["get"]>;
+const MAX_JOB_REVIEW_PREVIEW_BYTES = 4 * 1024;
+const MAX_APPLY_REVIEW_PREVIEW_BYTES = 32 * 1024;
+
+function reviewDiffText(review: NonNullable<WorkspaceJob["review_diff"]>, maxBytes: number): {
+  text: string;
+  complete: boolean;
+} {
+  const omitted = Object.values(review.omitted).reduce((total, count) => total + count, 0);
+  const summary = `VM review diff: ${review.changes.length} file(s), ${review.status}.` +
+    (omitted ? ` ${omitted} file(s) omitted from the review.` : "");
+  if (!review.changes.length) return { text: summary, complete: true };
+
+  const clipped = `\n\nReview-only preview truncated (${maxBytes / 1024} KiB limit).`;
+  let preview = summary + "\nReview-only preview of changes in the isolated workspace.";
+  let remaining = maxBytes - Buffer.byteLength(preview + clipped);
+  for (const change of review.changes) {
+    const header = `\n\nFile: ${change.path}\nBase SHA-256: ${change.before_sha256}\n\n`;
+    const headerBytes = Buffer.byteLength(header);
+    if (headerBytes > remaining) return { text: preview + clipped, complete: false };
+    preview += header;
+    remaining -= headerBytes;
+
+    // Indentation keeps arbitrary guest lines inside the Markdown code block.
+    const diff = Buffer.from(change.unified_diff.replace(/\n$/, "").replace(/^/gm, "    "));
+    if (diff.length > remaining) {
+      const lastLineEnd = diff.subarray(0, remaining).lastIndexOf(0x0a);
+      if (lastLineEnd >= 0) preview += diff.subarray(0, lastLineEnd).toString("utf8");
+      return { text: preview + clipped, complete: false };
+    }
+    preview += diff.toString("utf8");
+    remaining -= diff.length;
+  }
+  return { text: preview, complete: true };
+}
+
+function jobResult(job: WorkspaceJob & { duplicate?: true }) {
+  const snapshot = job.snapshot_files !== undefined && job.snapshot_excluded !== undefined
+    ? `VM snapshot: ${job.snapshot_files} file(s) copied, ${job.snapshot_excluded} entries excluded (selection and snapshot policy).`
+    : "";
+  return textResult([`Job status: ${job.status}`, `Job ID: ${job.job_id}`,
+    typeof job.exit_code === "number" && `Exit code: ${job.exit_code}`,
+    job.duplicate && "Reused the existing job for this operation ID.", jobIssueText(job, job.message), jobProgressText(job), snapshot,
+    job.review_diff && reviewDiffText(job.review_diff, MAX_JOB_REVIEW_PREVIEW_BYTES).text, job.stdout, job.stderr]
+    .filter(Boolean).join("\n"), { ...job });
+}
+
+export function registerGeminiJobTools(
+  register: RegisterTool, workspaces: WorkspaceManager, jobs: GeminiJobs | undefined, allowGuestCommand: boolean, requestSignal?: AbortSignal, tasks?: GeminiCodexTasks, visualQa?: VisualQa
+): void {
+  const wait_ms = waitMilliseconds(jobs?.waitLimit ?? tasks?.waitLimit ?? 0, 15_000);
+  const workspace_id = z.string().min(1).describe(WORKSPACE_ID_DESCRIPTION);
+  const operation_id = z.string().min(8).max(128).describe("A unique request ID. Reuse the same ID only when retrying this submission.");
+  const job_id = z.string().min(16).max(256).describe("Private job ID returned by submission.");
+  const timeout_ms = ({ defaultMs, maxMs }: { defaultMs: number; maxMs: number }) => z.number().int().min(1000).max(maxMs).optional()
+    .describe(`VM launch and execution budget in milliseconds. Defaults to ${defaultMs}.`);
+
+  if (jobs) {
+    async function submission(vm: GeminiJobs,
+      workspace: Workspace, submitted: ReturnType<GeminiJobs["submit"]>, waitMs?: number, signal?: AbortSignal
+    ) {
+      if (!("job_id" in submitted)) return textResult(jobSubmissionText(submitted, "Job", "get_workspace_job"), { ...submitted });
+      const job = waitMs && isPending(submitted)
+        ? { ...await vm.wait(workspace, submitted.job_id, waitMs, waitSignal(requestSignal, signal)), ...(submitted.duplicate && { duplicate: true as const }) }
+        : submitted;
+      if (!isPending(job)) return jobResult(job);
+      return textResult([jobSubmissionText(job, "Job", "get_workspace_job"), jobIssueText(job, job.message), jobProgressText(job)]
+        .filter(Boolean).join("\n"), { ...job });
+    }
+
+    register("run_validation_preset", {
+      title: "Run Workspace Validation Preset",
+      description: "Run a registered check in an offline copy of the workspace. Omit preset to list approved jobs. A source-check preset checks parsable source formats, UTF-8 and conflict markers; it accepts snapshot_paths to limit the files copied and checked.",
+      annotations: HANDOFF_WRITE_ANNOTATIONS,
+      inputSchema: {
+        workspace_id,
+        preset: z.string().min(1).max(64).optional(),
+        operation_id: operation_id.optional(),
+        timeout_ms: timeout_ms(GEMINI_VM_TIMEOUTS.preset),
+        snapshot_paths: z.array(z.string().min(1).max(512)).min(1).max(16).optional()
+          .describe("Only for a source-check preset: exact files or directories to check. Defaults to the whole filtered workspace."),
+        wait_ms
+      }
+    }, (args, signal) => {
+      const workspace = workspaces.getWorkspace(args.workspace_id);
+      if (!args.preset) {
+        const presets = jobs.listPresets(workspace);
+        return textResult(presets.map(({ id, kind }) => `${id} (${kind})`).join("\n") ||
+          "No approved presets for this workspace. Ask the operator to register a preset in VM execution settings. The base guest includes python3 and ruff.",
+          { presets });
+      }
+      if (!args.operation_id) throw new CodexProError("Provide an operation_id to start a job.");
+      const submitted = jobs.submit(workspace, { preset: args.preset, operationId: args.operation_id, timeoutMs: args.timeout_ms, snapshotPaths: args.snapshot_paths },
+        { allowGuestCommand: false });
+      return submission(jobs, workspace, submitted, args.wait_ms, signal);
+    });
+
+    if (allowGuestCommand) register("run_workspace_command", {
+      title: "Run Isolated Workspace Command",
+      description: "Run a command in an offline VM copy of the selected workspace. For a large workspace, limit the copy with snapshot_paths. Use get_workspace_job for results.",
+      annotations: HANDOFF_WRITE_ANNOTATIONS,
+      inputSchema: {
+        workspace_id,
+        command: z.string().min(1).max(8192),
+        operation_id,
+        timeout_ms: timeout_ms(GEMINI_VM_TIMEOUTS.command),
+        snapshot_paths: z.array(z.string().min(1).max(512)).min(1).max(16).optional()
+          .describe("Literal workspace-relative files or directories to stage, useful for large repositories."),
+        wait_ms,
+        review_diff: z.boolean().optional().describe("Include a bounded review-only diff of existing files in the offline copy.")
+      }
+    }, (args, signal) => {
+      const workspace = workspaces.getWorkspace(args.workspace_id);
+      const submitted = jobs.submit(workspace, {
+        command: args.command, operationId: args.operation_id, timeoutMs: args.timeout_ms, snapshotPaths: args.snapshot_paths,
+        ...(args.review_diff === true && { reviewDiff: true })
+      }, { allowGuestCommand });
+      return submission(jobs, workspace, submitted, args.wait_ms, signal);
+    });
+  }
+
+  register("get_workspace_job", {
+    title: "Get Workspace Job",
+    description: "Read the status and available output of a submitted workspace job.",
+    annotations: READ_ONLY_ANNOTATIONS,
+    inputSchema: { workspace_id, job_id, wait_ms: visualQa ? clampedJobWait(visualQa.waitLimit) : wait_ms }
+  }, async (args, signal) => {
+    const workspace = workspaces.getWorkspace(args.workspace_id);
+    if (visualQa && VISUAL_JOB_ID.test(args.job_id)) {
+      return visualJobResult(args.wait_ms ? await visualQa.wait(workspace, args.job_id, args.wait_ms, waitSignal(requestSignal, signal)) : visualQa.get(workspace, args.job_id));
+    }
+    if (tasks && CODEX_TASK_JOB_ID.test(args.job_id)) {
+      return codexTaskResult(args.wait_ms
+        ? await tasks.wait(workspace, args.job_id, args.wait_ms, waitSignal(requestSignal, signal))
+        : tasks.get(workspace, args.job_id), tasks.waitLimit);
+    }
+    if (!jobs) throw new CodexProError("Job was not found for this workspace.");
+    const job = args.wait_ms
+      ? await jobs.wait(workspace, args.job_id, args.wait_ms, waitSignal(requestSignal, signal))
+      : jobs.get(workspace, args.job_id);
+    return jobResult(job);
+  });
+
+  register("cancel_workspace_job", {
+    title: "Cancel Workspace Job",
+    description: visualQa ? "Cancel a pending or running workspace job." : "Cancel a pending or running isolated workspace job.",
+    annotations: HANDOFF_WRITE_ANNOTATIONS,
+    inputSchema: { workspace_id, job_id }
+  }, (args) => {
+    const workspace = workspaces.getWorkspace(args.workspace_id);
+    if (visualQa && VISUAL_JOB_ID.test(args.job_id)) return visualJobResult(visualQa.cancel(workspace, args.job_id));
+    if (tasks && CODEX_TASK_JOB_ID.test(args.job_id)) return codexTaskResult(tasks.cancel(workspace, args.job_id), tasks.waitLimit);
+    if (!jobs) throw new CodexProError("Job was not found for this workspace.");
+    const job = jobs.cancel(workspace, args.job_id);
+    return textResult([`Job status: ${job.status}`, jobIssueText(job, job.message), jobProgressText(job)].filter(Boolean).join("\n"), { ...job });
+  });
+}
+
+export function registerGeminiReviewApplyTool(
+  register: RegisterTool, { config, guard, workspaces }: WorkspaceToolContext, jobs: GeminiJobs, checkpointStore?: CheckpointJournal
+): void {
+  register("apply_vm_review_diff", {
+    title: "Apply VM Review Diff",
+    description: "Preview a successful job's verified VM changes against the host. If the selection exceeds the full preview limit, select fewer paths. To apply, call again with dry_run=false, the same paths, and the preview_sha256 shown after the full diff. Omitted guest files are excluded.",
+    annotations: LOCAL_WRITE_ANNOTATIONS,
+    inputSchema: {
+      workspace_id: z.string().min(1).describe(WORKSPACE_ID_DESCRIPTION),
+      job_id: z.string().min(16).max(256).describe("Private job ID of a successful VM job with a complete review diff."),
+      paths: z.array(z.string().min(1).max(1024)).min(1).max(MAX_GEMINI_PATCH_PATHS).optional()
+        .describe("Select exact workspace-relative paths from the review. Omit to select all changes within the file limit."),
+      dry_run: z.boolean().optional().describe("Defaults to true. Set false to apply the exact selection confirmed by preview_sha256."),
+      preview_sha256: z.string().regex(/^[a-f0-9]{64}$/).optional()
+        .describe("The SHA-256 returned by a successful dry run for this job and path selection.")
+    }
+  }, async (args) => {
+    const workspace = workspaces.getWorkspace(args.workspace_id);
+    assertWriteToolAllowed(config, "", workspace, checkpointStore);
+    const job = jobs.get(workspace, args.job_id);
+    const review = job.review_diff;
+    if (job.status !== "succeeded" || review?.status !== "complete") {
+      throw new CodexProError("Use a successful workspace job with a complete VM review diff.");
+    }
+    const available = new Map(review.changes.map(change => [change.path, change]));
+    if (available.size !== review.changes.length) throw new CodexProError("The VM review contains duplicate paths.");
+    const paths: string[] = [...(args.paths ?? available.keys())];
+    if (!paths.length || paths.length > MAX_GEMINI_PATCH_PATHS || new Set(paths).size !== paths.length) {
+      throw new CodexProError(`Select 1 to ${MAX_GEMINI_PATCH_PATHS} unique VM review paths.`);
+    }
+    const changes = paths.sort().map(relative => {
+      const change = available.get(relative);
+      if (!change) throw new CodexProError("Select exact paths from this VM review diff.");
+      return change;
+    });
+    const preview = reviewDiffText({ ...review, changes }, MAX_APPLY_REVIEW_PREVIEW_BYTES);
+    if (!preview.complete) {
+      throw new CodexProError("The selected VM review diff exceeds the 32 KiB full preview limit. Select fewer paths or request a smaller guest change.");
+    }
+    const dryRun = args.dry_run !== false;
+    const previewSha = sha256(JSON.stringify(["vm-review-apply-v1", workspace.id, job.job_id,
+      changes.map(({ path, before_sha256, unified_diff }) => [path, before_sha256, unified_diff])]));
+    if (!dryRun && args.preview_sha256 !== previewSha) {
+      throw new CodexProError("Preview this VM review selection before applying and provide its current preview_sha256.");
+    }
+    const result = await applyGeminiReviewPatch(config, guard, workspace, { changes, dryRun }, checkpointStore);
+    const applied = dryRun ? 0 : result.changedFiles;
+    if (applied) invalidateWorkspaceAnalysis(workspace.id);
+    const omitted = Object.entries(review.omitted).filter(([, count]) => count > 0)
+      .map(([reason, count]) => `${reason} ${count}`).join(", ");
+    const text = [dryRun ? "VM review apply preview" : "VM review apply complete",
+      `Selected ${paths.length} file(s), applied ${applied} file(s).`,
+      `Paths: ${paths.join(", ")}`,
+      `Diff stats: +${result.additions} -${result.deletions}`,
+      `VM review omissions: ${omitted || "none"}.`,
+      result.checkpointId && `Checkpoint ID: ${result.checkpointId}`,
+      dryRun && preview.text, dryRun && `Preview SHA-256: ${previewSha}`].filter(Boolean).join("\n\n");
+    return textResult(text, {
+      workspace_id: workspace.id, job_id: job.job_id, dry_run: dryRun, paths,
+      selected_files: paths.length, applied_files: applied, additions: result.additions, deletions: result.deletions,
+      omitted: review.omitted,
+      ...(dryRun && { preview_sha256: previewSha }),
+      ...(result.checkpointId && { checkpoint_id: result.checkpointId })
+    });
+  });
+}

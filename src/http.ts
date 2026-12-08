@@ -3,27 +3,177 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import metadata from "../package.json" with { type: "json" };
+import { DEFAULT_BLOCKED_GLOBS, MAX_BASH_TIMEOUT_MS, type BashMode, type WorkspaceConfig } from "./config.js";
+import { DiagnosticsLog } from "./diagnostics.js";
+import { GeminiCodexDebate } from "./extensions/geminiCodexDebate.js";
+import { GeminiCodexTasks } from "./extensions/geminiCodexTasks.js";
+import { GeminiJobs } from "./extensions/geminiJobs.js";
+import { sharedGeminiBlockedGlobs } from "./guard.js";
 import { createFutureWorkerServer } from "./mcp.js";
 import { createVisualQa, type VisualQaOptions } from "./visualQa.js";
+import { VisualQa } from "./visualQa/runner.js";
 
-type WorkspaceOptions = Omit<Parameters<typeof createFutureWorkerServer>[0], "requestSignal" | "visualQa"> & { visualQaConfig?: VisualQaOptions };
+type BaseOptions = Omit<
+  Parameters<typeof createFutureWorkerServer>[0],
+  "requestSignal" | "visualQa" | "visualQaRunner" | "codexDebate" | "codexTasks" | "vmJobs"
+>;
+export type StartBackendOptions = BaseOptions & {
+  visualQaConfig?: VisualQaOptions;
+  visualQaFull?: boolean;
+  codexDebateConfig?: string;
+  codexTaskConfig?: string;
+  executionConfig?: string;
+  diagnosticsPath?: string;
+  extraHealth?: () => Record<string, unknown>;
+  onClose?: () => Promise<void> | void;
+};
 
 function rpcError(res: Response, status: number, code: number, message: string): void {
   res.status(status).json({ jsonrpc: "2.0", id: null, error: { code, message } });
 }
 
-export async function startBackend({ visualQaConfig, ...options }: WorkspaceOptions) {
-  if (visualQaConfig && (!options.write || !options.bashFull)) throw new Error("Visual QA requires write and full Bash access.");
+export async function startBackend({
+  visualQaConfig,
+  visualQaFull,
+  codexDebateConfig,
+  codexTaskConfig,
+  executionConfig,
+  diagnosticsPath,
+  extraHealth,
+  onClose,
+  ...options
+}: StartBackendOptions) {
+  const effectiveBashMode: BashMode = options.bashMode ?? (options.bashFull ? "full" : "off");
+  if (visualQaConfig && (!options.write || effectiveBashMode !== "full")) {
+    throw new Error("Visual QA requires write and full Bash access.");
+  }
+  if (codexTaskConfig && !options.write) {
+    throw new Error("Codex tasks require write access.");
+  }
+  const diagnostics = new DiagnosticsLog(diagnosticsPath);
+  const allowedRoots = options.roots?.length ? [...new Set([options.root, ...options.roots])] : [options.root];
+  const writableRoots = options.write
+    ? (options.writableRoots?.length ? [...options.writableRoots] : allowedRoots)
+    : [];
+
+  const contextDir = ".ai-bridge";
+  const sharedConfig: WorkspaceConfig = {
+    defaultRoot: options.root,
+    allowedRoots,
+    blockedGlobs: sharedGeminiBlockedGlobs([
+      ...DEFAULT_BLOCKED_GLOBS,
+      "**/.future-worker", "**/.future-worker/**", "**/.ssh", "**/.ssh/**",
+      "**/.npmrc", "**/.netrc", "**/.git-credentials", "**/id_ecdsa*", "**/.future-worker-write-*"
+    ], contextDir),
+    contextDir,
+    exposeAbsolutePaths: false,
+    geminiProfile: true,
+    geminiWritableRoots: writableRoots,
+    visualQaRoots: visualQaFull ? (options.visualQaRoots?.length ? [...options.visualQaRoots] : writableRoots) : undefined,
+    imageViewer: options.images,
+    writeMode: options.write ? "workspace" : "off",
+    bashMode: effectiveBashMode,
+    bashRuntime: "native-bash",
+    bashTranscript: "full",
+    requireBashSession: false,
+    inheritEnv: false,
+    maxBashTimeoutMs: Math.min(options.maxBashTimeoutMs ?? MAX_BASH_TIMEOUT_MS, MAX_BASH_TIMEOUT_MS),
+    maxOutputBytes: 64_000,
+    maxReadBytes: 64_000,
+    maxWriteBytes: 1_000_000
+  };
+
   const visualQa = visualQaConfig ? createVisualQa({ config: visualQaConfig, workspace: options.root }) : undefined;
+  let visualQaRunner: VisualQa | undefined;
+  if (visualQaFull && !visualQa) {
+    if (!options.write) throw new Error("Full Visual QA requires write access.");
+    visualQaRunner = new VisualQa(sharedConfig, (reason, jobId) => {
+      diagnostics.record("visual_qa", reason, jobId);
+    });
+  }
+
+  let vmJobs: GeminiJobs | undefined;
+  let codexDebate: GeminiCodexDebate | undefined;
+  let codexTasks: GeminiCodexTasks | undefined;
+  try {
+    if (executionConfig) {
+      vmJobs = new GeminiJobs(sharedConfig, {
+        settingsPath: executionConfig,
+        recordError: (reason, jobId) => diagnostics.record("vm_jobs", reason, jobId),
+        recordReadiness: (reason) => diagnostics.record("vm_readiness", reason)
+      });
+    }
+    if (codexDebateConfig) {
+      codexDebate = new GeminiCodexDebate(sharedConfig, {
+        settingsPath: codexDebateConfig,
+        recordError: (reason, jobId) => diagnostics.record("codex_debate", reason, jobId)
+      });
+    }
+    if (codexTaskConfig) {
+      codexTasks = new GeminiCodexTasks(sharedConfig, {
+        settingsPath: codexTaskConfig,
+        validation: vmJobs,
+        recordError: (reason, jobId) => diagnostics.record("codex_tasks", reason, jobId)
+      });
+    }
+  } catch (error) {
+    await Promise.allSettled([
+      visualQa?.close(), visualQaRunner?.close(),
+      vmJobs?.close(), codexDebate?.close(), codexTasks?.close()
+    ]);
+    throw error;
+  }
+
+  const startedAt = Date.now();
   const token = randomBytes(32).toString("base64url");
   const expected = Buffer.from(`Bearer ${token}`);
   const app = express();
   app.disable("x-powered-by");
 
+  function isAuthorized(req: Request): boolean {
+    const authorization = Buffer.from(req.get("authorization") ?? "");
+    return authorization.length === expected.length && timingSafeEqual(authorization, expected);
+  }
+
+  app.get("/healthz", (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    if (!isAuthorized(req)) {
+      return res.status(401).json({ ok: false, error: "Unauthorized" });
+    }
+    res.json({
+      ok: true,
+      name: "Future Worker",
+      version: metadata.version,
+      uptime_sec: Math.floor((Date.now() - startedAt) / 1000),
+      workspaces: allowedRoots.length,
+      capabilities: {
+        write: options.write,
+        bash_mode: effectiveBashMode,
+        images: options.images,
+        checkpoints: Boolean(options.checkpoints?.length || options.checkpointStore),
+        skills: Boolean(options.skillCatalogFile),
+        visual_qa: Boolean(visualQa || visualQaRunner),
+        visual_qa_engine: visualQaRunner ? "full" : visualQa ? "legacy" : "off",
+        codex_debate: Boolean(codexDebate),
+        codex_tasks: Boolean(codexTasks),
+        git_publish: Boolean(codexTasks?.hasGitPublish),
+        vm_execution: Boolean(vmJobs)
+      },
+      jobs: {
+        visual_qa: visualQaRunner ? visualQaRunner.activity() : { queued: 0, running: 0 },
+        ...(codexTasks ? { codex_tasks: codexTasks.activity() } : {}),
+        ...(vmJobs ? { vm_execution: vmJobs.readiness() } : {})
+      },
+      ...(extraHealth ? { extensions: extraHealth() } : {}),
+      diagnostics: diagnostics.summary()
+    });
+  });
+
   app.all("/mcp", (req, res, next) => {
     res.setHeader("Cache-Control", "no-store");
-    const authorization = Buffer.from(req.get("authorization") ?? "");
-    if (authorization.length !== expected.length || !timingSafeEqual(authorization, expected)) {
+    if (!isAuthorized(req)) {
+      diagnostics.record("auth", "unauthorized");
       return rpcError(res, 401, -32000, "Unauthorized");
     }
     if (req.method !== "POST") {
@@ -34,13 +184,24 @@ export async function startBackend({ visualQaConfig, ...options }: WorkspaceOpti
   });
 
   app.post("/mcp", express.json({ limit: "2mb", inflate: false }), async (req, res) => {
+    diagnostics.record("mcp", "request");
     const request = new AbortController();
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
-    const mcp = createFutureWorkerServer({ ...options, visualQa, requestSignal: request.signal });
+    const mcp = createFutureWorkerServer({
+      ...options,
+      visualQa,
+      visualQaRunner,
+      codexDebate,
+      codexTasks,
+      vmJobs,
+      requestSignal: request.signal,
+      recordBashTermination: (info) => diagnostics.record("bash", info.reason)
+    });
     let cleanup: Promise<void> | undefined;
     const close = () => {
       if (!res.writableFinished) request.abort();
       cleanup ??= mcp.close().catch(() => {
+        diagnostics.record("mcp", "close_error");
         console.error("Future Worker could not close an MCP request.");
       });
       return cleanup;
@@ -60,15 +221,19 @@ export async function startBackend({ visualQaConfig, ...options }: WorkspaceOpti
     if (status === 413) return rpcError(res, 413, -32600, "Request body is too large");
     if (status === 415) return rpcError(res, 415, -32600, "Unsupported request encoding");
     if (status === 400) return rpcError(res, 400, -32700, "Invalid JSON");
+    diagnostics.record("http", "internal_error");
     rpcError(res, 500, -32603, "Internal server error");
   });
 
-  const listener = createServer({ headersTimeout: 10_000, requestTimeout: 30_000 }, app);
+  const listener = createServer({ headersTimeout: 10_000, requestTimeout: 135_000 }, app);
   listener.listen(0, "127.0.0.1");
   try {
     await once(listener, "listening");
   } catch (error) {
-    await visualQa?.close();
+    await Promise.allSettled([
+      visualQa?.close(), visualQaRunner?.close(),
+      vmJobs?.close(), codexDebate?.close(), codexTasks?.close(), onClose?.()
+    ]);
     throw error;
   }
   const address = listener.address();
@@ -80,12 +245,16 @@ export async function startBackend({ visualQaConfig, ...options }: WorkspaceOpti
   return {
     port: address.port,
     token,
+    diagnostics,
     close: () => closing ??= (async () => {
       const quiet = new Promise<void>((resolve, reject) => {
         listener.close(error => error ? reject(error) : resolve());
         listener.closeAllConnections();
       });
-      await Promise.all([quiet, visualQa?.close()]);
+      await Promise.all([
+        quiet, visualQa?.close(), visualQaRunner?.close(),
+        vmJobs?.close(), codexDebate?.close(), codexTasks?.close(), onClose?.()
+      ]);
     })()
   };
 }

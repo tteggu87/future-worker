@@ -1,0 +1,163 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { parseGeminiDebateSettings } from '../dist/extensions/geminiCodexDebate.js';
+import { parseCodexTaskSettings } from '../dist/extensions/geminiCodexTasks.js';
+import { parseGeminiExecutionSettings } from '../dist/extensions/geminiJobs.js';
+import { startBackend } from '../dist/http.js';
+
+function makePrivateDir(prefix) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  if (process.platform !== 'win32') fs.chmodSync(dir, 0o700);
+  return fs.realpathSync.native(dir);
+}
+
+function writePrivateJson(filePath, data) {
+  fs.writeFileSync(filePath, JSON.stringify(data, null, 2), { mode: 0o600 });
+  if (process.platform !== 'win32') fs.chmodSync(filePath, 0o600);
+}
+
+async function connectClient(port, token) {
+  const client = new Client({ name: 'test-optin-extensions', version: '1.0.0' });
+  const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), {
+    requestInit: { headers: { authorization: `Bearer ${token}` } }
+  });
+  await client.connect(transport);
+  return { client, close: () => client.close() };
+}
+
+test('Phase 4 extensions remain strictly opt-in and register cleanly when configured alongside Visual QA', async () => {
+  const workspace = makePrivateDir('fw-optin-ws-');
+  const configDir = makePrivateDir('fw-optin-cfg-');
+  const fakeRunner = path.join(configDir, 'vm-runner.sh');
+  const fakeCodex = path.join(configDir, 'codex-bin.sh');
+  const fakeSocket = path.join(configDir, 'worker.sock');
+  fs.writeFileSync(path.join(workspace, 'index.ts'), 'export const ok = true;\n');
+  fs.writeFileSync(fakeRunner, '#!/bin/sh\necho \'{"status":"ready","backend":"mock","version":1}\'\n', { mode: 0o700 });
+  fs.writeFileSync(fakeCodex, '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+  if (process.platform !== 'win32') {
+    fs.chmodSync(fakeRunner, 0o700);
+    fs.chmodSync(fakeCodex, 0o700);
+  }
+
+  try {
+    // 1. Default backend has zero Phase 4 tools
+    const defaultBackend = await startBackend({
+      root: workspace,
+      write: true,
+      bashFull: false,
+      images: false
+    });
+    try {
+      const conn = await connectClient(defaultBackend.port, defaultBackend.token);
+      try {
+        const { tools } = await conn.client.listTools();
+        const names = new Set(tools.map(t => t.name));
+        for (const optIn of [
+          'codex_debate', 'get_codex_debate', 'cancel_codex_debate',
+          'run_codex_task', 'apply_job_changes', 'git_publish',
+          'run_validation_preset', 'run_workspace_command', 'apply_vm_review_diff'
+        ]) {
+          assert.equal(names.has(optIn), false, `${optIn} should not be registered by default`);
+        }
+      } finally {
+        await conn.close();
+      }
+    } finally {
+      await defaultBackend.close();
+    }
+
+    // 2. Settings parsers validate schema and workspace isolation
+    const debateCfg = {
+      version: 1,
+      binary: fakeCodex,
+      allowedWorkspaces: [workspace],
+      defaultModel: 'gpt-5-codex',
+      allowedModels: ['gpt-5-codex']
+    };
+    assert.equal(parseGeminiDebateSettings({ allowedRoots: [workspace] }, debateCfg).defaultModel, 'gpt-5-codex');
+    assert.throws(() => parseGeminiDebateSettings({ allowedRoots: [workspace] }, { ...debateCfg, defaultModel: 'other-model' }));
+
+    const taskCfg = {
+      version: 1,
+      defaultModel: 'gpt-5-codex',
+      workspaces: [{ root: workspace, socket: fakeSocket }]
+    };
+    assert.equal(parseCodexTaskSettings({ allowedRoots: [workspace] }, taskCfg).workspaces.length, 1);
+
+    const execCfg = {
+      version: 1,
+      runner: fakeRunner,
+      presets: [{ id: 'src-check', kind: 'source-check', workspaceRoot: workspace, paths: ['.'] }]
+    };
+    assert.equal(parseGeminiExecutionSettings({ allowedRoots: [workspace] }, execCfg).presets[0].id, 'src-check');
+
+    // 3. Configured backend registers all Phase 4 + Visual QA tools without conflicts
+    const debatePath = path.join(configDir, 'debate.json');
+    const taskPath = path.join(configDir, 'tasks.json');
+    const execPath = path.join(configDir, 'execution.json');
+    writePrivateJson(debatePath, debateCfg);
+    writePrivateJson(taskPath, taskCfg);
+    writePrivateJson(execPath, execCfg);
+
+    const fullBackend = await startBackend({
+      root: workspace,
+      write: true,
+      bashFull: false,
+      images: true,
+      visualQaFull: true,
+      codexDebateConfig: debatePath,
+      codexTaskConfig: taskPath,
+      executionConfig: execPath,
+      allowGuestCommand: true
+    });
+    try {
+      const healthRes = await fetch(`http://127.0.0.1:${fullBackend.port}/healthz`, {
+        headers: { authorization: `Bearer ${fullBackend.token}` }
+      });
+      assert.equal(healthRes.status, 200);
+      const health = await healthRes.json();
+      assert.equal(health.capabilities.codex_debate, true);
+      assert.equal(health.capabilities.codex_tasks, true);
+      assert.equal(health.capabilities.vm_execution, true);
+      assert.equal(health.capabilities.visual_qa_engine, 'full');
+
+      const conn = await connectClient(fullBackend.port, fullBackend.token);
+      try {
+        const { tools } = await conn.client.listTools();
+        const names = new Set(tools.map(t => t.name));
+        for (const expected of [
+          'codex_debate', 'get_codex_debate', 'cancel_codex_debate',
+          'run_codex_task', 'apply_job_changes',
+          'run_validation_preset', 'run_workspace_command', 'apply_vm_review_diff',
+          'run_visual_qa', 'get_latest_visual_qa',
+          'list_workspace_jobs', 'get_workspace_job', 'cancel_workspace_job'
+        ]) {
+          assert.equal(names.has(expected), true, `Expected ${expected} to be registered`);
+        }
+
+        const opened = await conn.client.callTool({ name: 'open_workspace', arguments: {} });
+        assert.equal(opened.isError, undefined);
+        const workspaceId = opened.structuredContent.workspace_id;
+
+        const jobsRes = await conn.client.callTool({
+          name: 'list_workspace_jobs',
+          arguments: { workspace_id: workspaceId }
+        });
+        assert.equal(jobsRes.isError, undefined);
+        assert.deepEqual(jobsRes.structuredContent.jobs, []);
+      } finally {
+        await conn.close();
+      }
+    } finally {
+      await fullBackend.close();
+    }
+  } finally {
+    fs.rmSync(workspace, { recursive: true, force: true });
+    fs.rmSync(configDir, { recursive: true, force: true });
+  }
+});

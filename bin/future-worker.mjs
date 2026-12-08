@@ -14,10 +14,13 @@ const usage = `Future Worker
 
 Usage:
   future-worker visual-qa-init [--config-dir PATH]
-  future-worker setup [--state-dir PATH] [--visual-qa-config PATH]
-  future-worker serve --workspace PATH (--tailscale | --origin https://host)
-    [--funnel-port 443|8443|10000] [--state-dir PATH] [--port PORT] [--write] [--bash-full] [--images]
-    [--visual-qa-config PATH]
+  future-worker setup [--state-dir PATH] [--visual-qa-config PATH] [--visual-qa-full]
+  future-worker serve --workspace PATH [--workspace PATH ...] (--tailscale | --origin https://host)
+    [--funnel-port 443|8443|10000] [--state-dir PATH] [--port PORT]
+    [--write] [--bash-safe | --bash-full] [--images]
+    [--checkpoint-dir PATH] [--skills-config PATH] [--diagnostics-log PATH]
+    [--visual-qa-config PATH | --visual-qa-full]
+    [--codex-debate-config PATH] [--codex-task-config PATH] [--execution-config PATH] [--allow-guest-command]
   future-worker enroll (--tailscale | --origin https://host) --redirect-uri URL
     [--funnel-port 443|8443|10000] [--state-dir PATH]
 
@@ -47,28 +50,55 @@ function realPathForCreation(filename) {
   }
 }
 
-function openState(input, tailscale, root) {
+function openState(input, tailscale, roots) {
   const fallback = defaultStateRoot() + (tailscale ? (process.platform === 'win32' ? '-Funnel' : '-funnel') : '');
   const absolute = path.resolve(input ?? fallback);
   if (fs.lstatSync(absolute, { throwIfNoEntry: false })?.isSymbolicLink()) {
     throw new Error('The state directory must be a real directory.');
   }
   const real = realPathForCreation(absolute);
-  if (root && (includesPath(root, real) || includesPath(real, root))) {
-    throw new Error('The workspace and OAuth state directory must be separate.');
+  const rootList = Array.isArray(roots) ? roots : roots ? [roots] : [];
+  for (const root of rootList) {
+    if (includesPath(root, real) || includesPath(real, root)) {
+      throw new Error('The workspace and OAuth state directory must be separate.');
+    }
   }
-  return openPrivateState(real, { create: root !== undefined });
+  return openPrivateState(real, { create: rootList.length > 0 });
+}
+
+function assertSeparatePrivatePath(input, label, protectedPaths) {
+  const absolute = path.resolve(input);
+  if (fs.lstatSync(absolute, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    throw new Error(`${label} must not be a symbolic link.`);
+  }
+  const real = realPathForCreation(absolute);
+  for (const protectedPath of protectedPaths) {
+    if (includesPath(protectedPath, real) || includesPath(real, protectedPath)) {
+      throw new Error(`${label} must be separate from workspaces and OAuth state.`);
+    }
+  }
+  return real;
+}
+
+function digestPrivateFile(filename) {
+  const resolved = fs.realpathSync.native(path.resolve(filename));
+  const content = fs.readFileSync(resolved);
+  return createHash('sha256').update(resolved).update('\0').update(content).digest('hex');
 }
 
 function defaultVisualDirectory() {
   return defaultStateRoot() + (process.platform === 'win32' ? '-Visual' : '-visual');
 }
 
-async function readVisualConfig(filename, workspace, oauthState) {
+async function readVisualConfig(filename, roots, oauthState) {
   if (!filename) return;
+  if (roots.length > 1) {
+    throw new Error('Legacy --visual-qa-config supports a single workspace. Use --visual-qa-full for multiple workspaces.');
+  }
+  const workspace = roots[0];
   if (!path.isAbsolute(filename)) throw new Error('--visual-qa-config requires an absolute path.');
   const directory = fs.realpathSync.native(path.dirname(filename));
-  for (const protectedPath of [workspace, oauthState]) {
+  for (const protectedPath of [...roots, oauthState]) {
     if (includesPath(protectedPath, directory) || includesPath(directory, protectedPath)) {
       throw new Error('The Visual QA config directory must be separate from the workspace and OAuth state.');
     }
@@ -166,18 +196,37 @@ function closeListener(listener) {
 }
 
 async function startRuntime({ values, signal }) {
-  if (!values.workspace) throw new Error('--workspace is required to serve a project.');
-  const root = directory(values.workspace);
-  if (root === path.parse(root).root || includesPath(root, directory(homedir())) ||
-      (process.platform === 'win32' && !/^[a-z]:\\.+/i.test(root))) {
-    throw new Error('Choose one local project directory instead of a filesystem root or home directory.');
-  }
+  const workspaceInputs = Array.isArray(values.workspace)
+    ? values.workspace
+    : values.workspace ? [values.workspace] : [];
+  if (!workspaceInputs.length) throw new Error('--workspace is required to serve a project.');
+  const homeReal = directory(homedir());
+  const roots = [...new Set(workspaceInputs.map(ws => {
+    const resolved = directory(ws);
+    if (resolved === path.parse(resolved).root || includesPath(resolved, homeReal) ||
+        (process.platform === 'win32' && !/^[a-z]:\\.+/i.test(resolved))) {
+      throw new Error('Choose one local project directory instead of a filesystem root or home directory.');
+    }
+    return resolved;
+  }))];
+  const root = roots[0];
   const write = values.write ?? false;
   const bashFull = values['bash-full'] ?? false;
+  const bashSafe = values['bash-safe'] ?? false;
+  if (bashFull && bashSafe) throw new Error('Choose either --bash-safe or --bash-full, not both.');
+  const bashMode = values.bashMode ?? (bashFull ? 'full' : bashSafe ? 'safe' : 'off');
   const images = values.images ?? false;
-  if (bashFull && !write) throw new Error('--bash-full requires explicit --write.');
-  if (values['visual-qa-config'] && (!write || !bashFull)) {
+  if (bashMode === 'full' && !write) throw new Error('--bash-full requires explicit --write.');
+  if (bashMode === 'safe' && !write) throw new Error('--bash-safe requires explicit --write.');
+  if (values['visual-qa-config'] && (!write || bashMode !== 'full')) {
     throw new Error('Visual QA runs workspace scripts. Start with --write --bash-full or choose launcher permission 3.');
+  }
+  const visualQaFull = Boolean(values['visual-qa-full']);
+  if (visualQaFull && !write) {
+    throw new Error('--visual-qa-full requires explicit --write.');
+  }
+  if (values['codex-task-config'] && !write) {
+    throw new Error('--codex-task-config requires explicit --write.');
   }
   const portValue = values.port ?? String(defaultPort);
   const port = Number(portValue);
@@ -187,11 +236,46 @@ async function startRuntime({ values, signal }) {
 
   const { origin, tunnel } = await routeFor(values, true, signal);
   signal?.throwIfAborted();
-  const privateState = openState(values['state-dir'], Boolean(tunnel), root);
+  const privateState = openState(values['state-dir'], Boolean(tunnel), roots);
   const stateDir = privateState.root;
-  const visualQa = await readVisualConfig(values['visual-qa-config'], root, stateDir);
-  bindInstance(privateState, { version: 1, origin, root, write, bashFull, images,
-    ...(visualQa && { visualQa: visualQa.digest }) });
+  const visualQa = await readVisualConfig(values['visual-qa-config'], roots, stateDir);
+  const checkpointBase = values['checkpoint-dir']
+    ? assertSeparatePrivatePath(values['checkpoint-dir'], 'The checkpoint directory', [...roots, stateDir])
+    : undefined;
+  const checkpoints = checkpointBase
+    ? roots.map(r => ({
+        root: r,
+        directory: roots.length > 1
+          ? path.join(checkpointBase, createHash('sha256').update(r).digest('hex').slice(0, 16))
+          : checkpointBase
+      }))
+    : undefined;
+  const diagnosticsPath = values['diagnostics-log']
+    ? assertSeparatePrivatePath(values['diagnostics-log'], 'The diagnostics log path', [...roots, stateDir])
+    : undefined;
+  const allowGuestCommand = Boolean(values['allow-guest-command']);
+  if (allowGuestCommand && !values['execution-config']) {
+    throw new Error('--allow-guest-command requires --execution-config.');
+  }
+  const sortedRoots = [...roots].sort();
+  bindInstance(privateState, {
+    version: 1,
+    origin,
+    root,
+    ...(roots.length > 1 && { roots: sortedRoots.join('\0') }),
+    write,
+    bashFull,
+    ...(bashMode === 'safe' && { bashSafe: true }),
+    images,
+    ...(checkpointBase && { checkpointDir: checkpointBase }),
+    ...(values['skills-config'] && { skillsConfig: digestPrivateFile(values['skills-config']) }),
+    ...(visualQa && { visualQa: visualQa.digest }),
+    ...(visualQaFull && { visualQaFull: true }),
+    ...(values['codex-debate-config'] && { codexDebate: digestPrivateFile(values['codex-debate-config']) }),
+    ...(values['codex-task-config'] && { codexTasks: digestPrivateFile(values['codex-task-config']) }),
+    ...(values['execution-config'] && { execution: digestPrivateFile(values['execution-config']) }),
+    ...(allowGuestCommand && { allowGuestCommand: true })
+  });
   const [{ startBackend }, { createGeminiGateway }] = await Promise.all([
     import('../dist/http.js'), import('../gateway/gemini.mjs')
   ]);
@@ -200,9 +284,26 @@ async function startRuntime({ values, signal }) {
   let listener;
   let activeFunnel;
   try {
-    backend = await startBackend({ root, write, bashFull, images, visualQaConfig: visualQa?.config });
+    backend = await startBackend({
+      root,
+      roots,
+      write,
+      bashMode,
+      bashFull: bashMode === 'full',
+      images,
+      checkpoints,
+      skillCatalogFile: values['skills-config'],
+      diagnosticsPath,
+      visualQaConfig: visualQa?.config,
+      visualQaFull,
+      visualQaRoots: visualQaFull ? roots : undefined,
+      codexDebateConfig: values['codex-debate-config'] ? path.resolve(values['codex-debate-config']) : undefined,
+      codexTaskConfig: values['codex-task-config'] ? path.resolve(values['codex-task-config']) : undefined,
+      executionConfig: values['execution-config'] ? path.resolve(values['execution-config']) : undefined,
+      allowGuestCommand
+    });
     gateway = createGeminiGateway({ origin, stateDir, upstreamPort: backend.port, upstreamToken: backend.token, privateState });
-    listener = createServer({ headersTimeout: 10_000, requestTimeout: 30_000 }, gateway.app);
+    listener = createServer({ headersTimeout: 10_000, requestTimeout: 135_000 }, gateway.app);
     listener.listen(port, loopback);
     await once(listener, 'listening');
     signal?.throwIfAborted();
@@ -256,11 +357,23 @@ async function enroll({ origin, stateDir, redirectUri, privateState: openedState
 function parseOptions(command, args) {
   if (command === 'visual-qa-init') return parseArgs({ args, options: { 'config-dir': { type: 'string' } } }).values;
   const state = { 'state-dir': { type: 'string' } };
-  const visual = { 'visual-qa-config': { type: 'string' } };
+  const visual = { 'visual-qa-config': { type: 'string' }, 'visual-qa-full': { type: 'boolean' } };
   const common = { ...state, origin: { type: 'string' }, tailscale: { type: 'boolean' }, 'funnel-port': { type: 'string' } };
   const options = command === 'serve' ? {
-    ...common, ...visual, workspace: { type: 'string' }, port: { type: 'string' }, write: { type: 'boolean' },
-    'bash-full': { type: 'boolean' }, images: { type: 'boolean' }
+    ...common, ...visual,
+    workspace: { type: 'string', multiple: true },
+    port: { type: 'string' },
+    write: { type: 'boolean' },
+    'bash-safe': { type: 'boolean' },
+    'bash-full': { type: 'boolean' },
+    images: { type: 'boolean' },
+    'checkpoint-dir': { type: 'string' },
+    'skills-config': { type: 'string' },
+    'diagnostics-log': { type: 'string' },
+    'codex-debate-config': { type: 'string' },
+    'codex-task-config': { type: 'string' },
+    'execution-config': { type: 'string' },
+    'allow-guest-command': { type: 'boolean' }
   } : command === 'enroll' ? { ...common, 'redirect-uri': { type: 'string' } } : { ...state, ...visual };
   return parseArgs({ args, options }).values;
 }
@@ -294,9 +407,11 @@ async function main() {
     if (command === 'setup') {
       const { runSetup } = await import('./setup.mjs');
       await runSetup({
-        start: ({ workspace, write, bashFull, images, publicPort: selectedPort, stateDir, signal }) => startRuntime({
-          values: { workspace, write, images, tailscale: true, 'bash-full': bashFull, 'funnel-port': String(selectedPort),
-            'state-dir': stateDir ?? values['state-dir'], 'visual-qa-config': values['visual-qa-config'] },
+        start: ({ workspace, write, bashMode, bashFull, images, publicPort: selectedPort, stateDir, signal }) => startRuntime({
+          values: { workspace, write, images, tailscale: true, bashMode, 'bash-full': bashFull,
+            'bash-safe': bashMode === 'safe', 'funnel-port': String(selectedPort),
+            'state-dir': stateDir ?? values['state-dir'], 'visual-qa-config': values['visual-qa-config'],
+            'visual-qa-full': values['visual-qa-full'] },
           signal: AbortSignal.any([controller.signal, signal])
         }),
         enroll
