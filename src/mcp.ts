@@ -12,6 +12,8 @@ import { viewWorkspaceImage } from "./imageOps.js";
 import { pathRedactions, redactPathsDeep, redactPathsInText } from "./pathLabels.js";
 import { readBoundedText } from "./readBounded.js";
 import { redactSensitiveText, redactStructured } from "./redact.js";
+import type { createVisualQa } from "./visualQa.js";
+import type { DriveResult } from "./visualDrive.js";
 import { MAX_EDIT_HUNKS } from "./textEdits.js";
 
 export interface ServerOptions {
@@ -20,6 +22,7 @@ export interface ServerOptions {
   bashFull: boolean;
   images: boolean;
   requestSignal?: AbortSignal;
+  visualQa?: ReturnType<typeof createVisualQa>;
 }
 
 const annotationsRead = { readOnlyHint: true, openWorldHint: false };
@@ -42,6 +45,7 @@ function codeBlock(text: string): string {
 }
 
 export function createFutureWorkerServer(options: ServerOptions): McpServer {
+  if (options.visualQa && (!options.write || !options.bashFull)) throw new Error("Visual QA requires write and full Bash access.");
   if (options.bashFull && !options.write) throw new Error("Full Bash requires write permission.");
   const contextDir = ".ai-bridge";
   const config: WorkspaceConfig = {
@@ -63,7 +67,7 @@ export function createFutureWorkerServer(options: ServerOptions): McpServer {
   const workspaces = new WorkspaceManager(config);
   const paths = pathRedactions(config);
   const server = new McpServer({ name: "Future Worker", version: metadata.version }, {
-    instructions: "Use list_workspaces to find the workspace ID. Use tree, search, and read to inspect files. For edits, pass the complete SHA-256 from read. If Bash and images are granted, build the selected project and use view_image on its existing screenshot paths."
+    instructions: "Use list_workspaces to find the workspace ID. Use tree, search, and read to inspect files. For edits, pass the complete SHA-256 from read. If run_visual_qa is available, use it to publish screenshots. If it returns running, retry with the same operation_id for the Google Drive links. For pixel review, ask the user to attach the WebP files in Gemini. Use get_latest_visual_qa for a previous published run. The view_image tool reads an existing workspace file."
   });
 
   function result(text: string, fields: Record<string, unknown>) {
@@ -246,6 +250,33 @@ export function createFutureWorkerServer(options: ServerOptions): McpServer {
         if (text) format.push(`${name}\n${codeBlock(clipUtf8(text, 12_000))}`);
       }
       return result(format.join("\n"), { workspace_id: workspace.id, ...run });
+    });
+  }
+
+  const visualQa = options.visualQa;
+  if (visualQa) {
+    function driveResult(value: DriveResult) {
+      const lines = [`Google Drive folder: ${value.folder_url}`, ...value.images.map(image => `${image.file_name}: ${image.url}`)];
+      lines.unshift(`Capture check: ${value.status}`);
+      return result(lines.join("\n"), { ...value });
+    }
+    register("run_visual_qa", "Run the operator-configured visual check and publish screenshots to private Google Drive. Use a new operation_id for a new run and reuse it for retry.", {
+      workspace_id: workspaceId,
+      operation_id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/),
+      wait_ms: z.number().int().min(0).max(8_000).default(3_000)
+    }, { ...annotationsWrite, openWorldHint: true }, async (args, signal) => {
+      workspaces.getWorkspace(args.workspace_id);
+      const value = await visualQa.submit(args.operation_id, args.wait_ms, signal);
+      return value.status === "running"
+        ? result(`Visual QA is running. Call run_visual_qa again with operation_id ${value.operation_id}.`, value)
+        : driveResult(value);
+    });
+    register("get_latest_visual_qa", "Get the folder and screenshot links for the latest published visual check in Google Drive.", {
+      workspace_id: workspaceId
+    }, { ...annotationsRead, openWorldHint: true }, async (args, signal) => {
+      workspaces.getWorkspace(args.workspace_id);
+      const value = await visualQa.latest(signal);
+      return value ? driveResult(value) : result("No Visual QA run has been published for this project yet.", { published: false });
     });
   }
 

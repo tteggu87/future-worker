@@ -1,9 +1,9 @@
 {
   "name": "future-worker",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
-  "description": "A self-hosted Gemini connector for a local project, with optional edits, Bash, and screenshot QA.",
+  "description": "Future Worker는 Gemini 웹을 로컬 프로젝트에 연결하고 화면 검사 결과를 Google Drive에 게시하는 도구입니다.",
   "license": "MIT",
   "repository": {
     "type": "git",

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import { createServer } from 'node:http';
@@ -13,9 +13,11 @@ const loopback = '127.0.0.1';
 const usage = `Future Worker
 
 Usage:
-  future-worker setup [--state-dir PATH]
+  future-worker visual-qa-init [--config-dir PATH]
+  future-worker setup [--state-dir PATH] [--visual-qa-config PATH]
   future-worker serve --workspace PATH (--tailscale | --origin https://host)
     [--funnel-port 443|8443|10000] [--state-dir PATH] [--port PORT] [--write] [--bash-full] [--images]
+    [--visual-qa-config PATH]
   future-worker enroll (--tailscale | --origin https://host) --redirect-uri URL
     [--funnel-port 443|8443|10000] [--state-dir PATH]
 
@@ -56,6 +58,42 @@ function openState(input, tailscale, root) {
     throw new Error('The workspace and OAuth state directory must be separate.');
   }
   return openPrivateState(real, { create: root !== undefined });
+}
+
+function defaultVisualDirectory() {
+  return defaultStateRoot() + (process.platform === 'win32' ? '-Visual' : '-visual');
+}
+
+async function readVisualConfig(filename, workspace, oauthState) {
+  if (!filename) return;
+  if (!path.isAbsolute(filename)) throw new Error('--visual-qa-config requires an absolute path.');
+  const directory = fs.realpathSync.native(path.dirname(filename));
+  for (const protectedPath of [workspace, oauthState]) {
+    if (includesPath(protectedPath, directory) || includesPath(directory, protectedPath)) {
+      throw new Error('The Visual QA config directory must be separate from the workspace and OAuth state.');
+    }
+  }
+  const state = openPrivateState(directory);
+  const canonicalPath = path.resolve(state.root, path.basename(filename));
+  const { visualQaOptionsSchema } = await import('../dist/visualQa.js');
+  let config;
+  try {
+    config = visualQaOptionsSchema.parse(JSON.parse(state.readText(canonicalPath)));
+  } catch {
+    throw new Error('Could not read the private Visual QA configuration. Check its path, permissions, and JSON fields.');
+  }
+  const rcloneFile = config.drive.config;
+  if (!path.isAbsolute(rcloneFile) || path.relative(state.root, path.dirname(rcloneFile)) !== '' ||
+      path.relative(canonicalPath, rcloneFile) === '') {
+    throw new Error('The absolute rclone config must be a separate file in the Visual QA config directory.');
+  }
+  const file = fs.lstatSync(rcloneFile);
+  if (!file.isFile() || file.nlink !== 1 || (process.platform !== 'win32' && (file.uid !== process.getuid() || (file.mode & 0o077) !== 0))) {
+    throw new Error('The rclone config must be a private, regular single-link file.');
+  }
+  const { createVisualDrive } = await import('../dist/visualDrive.js');
+  createVisualDrive(config.drive, workspace);
+  return { config, digest: createHash('sha256').update(JSON.stringify([canonicalPath, config])).digest('hex') };
 }
 
 function readBinding(state) {
@@ -138,6 +176,9 @@ async function startRuntime({ values, signal }) {
   const bashFull = values['bash-full'] ?? false;
   const images = values.images ?? false;
   if (bashFull && !write) throw new Error('--bash-full requires explicit --write.');
+  if (values['visual-qa-config'] && (!write || !bashFull)) {
+    throw new Error('Visual QA runs workspace scripts. Start with --write --bash-full or choose launcher permission 3.');
+  }
   const portValue = values.port ?? String(defaultPort);
   const port = Number(portValue);
   if (!/^\d+$/.test(portValue) || port < 1024 || port > 65535) {
@@ -148,7 +189,9 @@ async function startRuntime({ values, signal }) {
   signal?.throwIfAborted();
   const privateState = openState(values['state-dir'], Boolean(tunnel), root);
   const stateDir = privateState.root;
-  bindInstance(privateState, { version: 1, origin, root, write, bashFull, images });
+  const visualQa = await readVisualConfig(values['visual-qa-config'], root, stateDir);
+  bindInstance(privateState, { version: 1, origin, root, write, bashFull, images,
+    ...(visualQa && { visualQa: visualQa.digest }) });
   const [{ startBackend }, { createGeminiGateway }] = await Promise.all([
     import('../dist/http.js'), import('../gateway/gemini.mjs')
   ]);
@@ -157,7 +200,7 @@ async function startRuntime({ values, signal }) {
   let listener;
   let activeFunnel;
   try {
-    backend = await startBackend({ root, write, bashFull, images });
+    backend = await startBackend({ root, write, bashFull, images, visualQaConfig: visualQa?.config });
     gateway = createGeminiGateway({ origin, stateDir, upstreamPort: backend.port, upstreamToken: backend.token, privateState });
     listener = createServer({ headersTimeout: 10_000, requestTimeout: 30_000 }, gateway.app);
     listener.listen(port, loopback);
@@ -195,6 +238,7 @@ async function startRuntime({ values, signal }) {
 
   console.log(`Gemini MCP URL ${origin}/mcp`);
   console.log(`HTTPS proxy destination http://${loopback}:${port}`);
+  if (visualQa) console.log('Google Drive Visual QA enabled for this project.');
   return { origin, stateDir, close: () => close(), done };
 }
 
@@ -210,12 +254,14 @@ async function enroll({ origin, stateDir, redirectUri, privateState: openedState
 }
 
 function parseOptions(command, args) {
+  if (command === 'visual-qa-init') return parseArgs({ args, options: { 'config-dir': { type: 'string' } } }).values;
   const state = { 'state-dir': { type: 'string' } };
+  const visual = { 'visual-qa-config': { type: 'string' } };
   const common = { ...state, origin: { type: 'string' }, tailscale: { type: 'boolean' }, 'funnel-port': { type: 'string' } };
   const options = command === 'serve' ? {
-    ...common, workspace: { type: 'string' }, port: { type: 'string' }, write: { type: 'boolean' },
+    ...common, ...visual, workspace: { type: 'string' }, port: { type: 'string' }, write: { type: 'boolean' },
     'bash-full': { type: 'boolean' }, images: { type: 'boolean' }
-  } : command === 'enroll' ? { ...common, 'redirect-uri': { type: 'string' } } : state;
+  } : command === 'enroll' ? { ...common, 'redirect-uri': { type: 'string' } } : { ...state, ...visual };
   return parseArgs({ args, options }).values;
 }
 
@@ -225,9 +271,15 @@ async function main() {
     console.log(usage);
     return;
   }
-  if (!['serve', 'enroll', 'setup'].includes(command)) throw new Error('Use setup, serve, or enroll. See --help.');
+  if (!['serve', 'enroll', 'setup', 'visual-qa-init'].includes(command)) throw new Error('Unknown command. See --help.');
   if (process.platform !== 'win32') process.umask(0o077);
   const values = parseOptions(command, args);
+  if (command === 'visual-qa-init') {
+    const state = openPrivateState(path.resolve(values['config-dir'] ?? defaultVisualDirectory()), { create: true });
+    console.log(`Visual QA JSON: ${path.join(state.root, 'visual-qa.json')}`);
+    console.log(`rclone config: ${path.join(state.root, 'rclone.conf')}`);
+    return;
+  }
   if (command === 'enroll') {
     const { origin, tunnel } = await routeFor(values, false);
     const state = openState(values['state-dir'], Boolean(tunnel));
@@ -244,7 +296,7 @@ async function main() {
       await runSetup({
         start: ({ workspace, write, bashFull, images, publicPort: selectedPort, stateDir, signal }) => startRuntime({
           values: { workspace, write, images, tailscale: true, 'bash-full': bashFull, 'funnel-port': String(selectedPort),
-            'state-dir': stateDir ?? values['state-dir'] },
+            'state-dir': stateDir ?? values['state-dir'], 'visual-qa-config': values['visual-qa-config'] },
           signal: AbortSignal.any([controller.signal, signal])
         }),
         enroll

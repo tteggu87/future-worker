@@ -4,14 +4,17 @@ import { createServer } from "node:http";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { createFutureWorkerServer } from "./mcp.js";
+import { createVisualQa, type VisualQaOptions } from "./visualQa.js";
 
-type WorkspaceOptions = Parameters<typeof createFutureWorkerServer>[0];
+type WorkspaceOptions = Omit<Parameters<typeof createFutureWorkerServer>[0], "requestSignal" | "visualQa"> & { visualQaConfig?: VisualQaOptions };
 
 function rpcError(res: Response, status: number, code: number, message: string): void {
   res.status(status).json({ jsonrpc: "2.0", id: null, error: { code, message } });
 }
 
-export async function startBackend(options: Omit<WorkspaceOptions, "requestSignal">) {
+export async function startBackend({ visualQaConfig, ...options }: WorkspaceOptions) {
+  if (visualQaConfig && (!options.write || !options.bashFull)) throw new Error("Visual QA requires write and full Bash access.");
+  const visualQa = visualQaConfig ? createVisualQa({ config: visualQaConfig, workspace: options.root }) : undefined;
   const token = randomBytes(32).toString("base64url");
   const expected = Buffer.from(`Bearer ${token}`);
   const app = express();
@@ -33,7 +36,7 @@ export async function startBackend(options: Omit<WorkspaceOptions, "requestSigna
   app.post("/mcp", express.json({ limit: "2mb", inflate: false }), async (req, res) => {
     const request = new AbortController();
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
-    const mcp = createFutureWorkerServer({ ...options, requestSignal: request.signal });
+    const mcp = createFutureWorkerServer({ ...options, visualQa, requestSignal: request.signal });
     let cleanup: Promise<void> | undefined;
     const close = () => {
       if (!res.writableFinished) request.abort();
@@ -62,7 +65,12 @@ export async function startBackend(options: Omit<WorkspaceOptions, "requestSigna
 
   const listener = createServer({ headersTimeout: 10_000, requestTimeout: 30_000 }, app);
   listener.listen(0, "127.0.0.1");
-  await once(listener, "listening");
+  try {
+    await once(listener, "listening");
+  } catch (error) {
+    await visualQa?.close();
+    throw error;
+  }
   const address = listener.address();
   if (typeof address !== "object" || address === null) {
     listener.close();
@@ -72,9 +80,12 @@ export async function startBackend(options: Omit<WorkspaceOptions, "requestSigna
   return {
     port: address.port,
     token,
-    close: () => closing ??= new Promise<void>((resolve, reject) => {
-      listener.close(error => error ? reject(error) : resolve());
-      listener.closeAllConnections();
-    })
+    close: () => closing ??= (async () => {
+      const quiet = new Promise<void>((resolve, reject) => {
+        listener.close(error => error ? reject(error) : resolve());
+        listener.closeAllConnections();
+      });
+      await Promise.all([quiet, visualQa?.close()]);
+    })()
   };
 }
