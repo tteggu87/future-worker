@@ -1,6 +1,6 @@
-# Browser Visual QA example
+# Local screenshot example
 
-Build a sample site, check it in Chromium, and capture desktop and mobile WebP images.
+Build a sample site, check it in Chromium, and save desktop and mobile WebP images in this workspace. Future Worker returns existing workspace images through `view_image`. The example does not publish to Google Drive or fetch a latest result from Drive.
 
 In this directory, install Playwright and its Chromium browser under the account that runs Future Worker.
 

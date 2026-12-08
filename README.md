@@ -72,7 +72,7 @@ Manual HTTPS state defaults to `~/.future-worker` on macOS or `%LOCALAPPDATA%\Fu
 
 By default, Gemini can list, browse, search, and read files. Use the launcher’s permissions menu or pass `--write` for edits, `--images` for workspace images, or `--write --bash-full` for shell commands with your local account’s permissions. [Security and access boundaries](SECURITY.md)
 
-Build the sample site and capture desktop and mobile screenshots with the [Visual QA example](examples/visual-qa/). Ask Gemini to inspect them. If the images do not appear, attach the WebP files in Gemini web.
+The [local screenshot example](examples/visual-qa/) uses Bash and Playwright to save desktop and mobile WebP captures in the project folder. Ask Gemini to open them with `view_image`. If the images do not appear, attach the WebP files in Gemini web. Future Worker has no Google Drive upload or latest-result lookup for screenshots.
 
 ## License
 

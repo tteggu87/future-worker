@@ -62,9 +62,11 @@ git clone https://github.com/tteggu87/future-worker.git && cd future-worker
 
 Bash는 내 컴퓨터의 실행 계정과 같은 파일·네트워크 권한으로 동작합니다. 작업 폴더 밖에도 접근할 수 있으므로 신뢰하는 프로젝트와 클라이언트에만 켜세요. [보안 및 권한 안내](SECURITY.md)
 
-### 화면 캡처까지 해보기
+### 로컬에서 화면 캡처하기
 
-1. [Visual QA 예제](examples/visual-qa/) 안내에 따라 예제 폴더에 Playwright와 Chromium을 설치하세요.
+이 예제는 Bash에서 Playwright를 실행해 프로젝트 안에 스크린샷을 저장합니다. Future Worker에는 Google Drive 자동 업로드나 Drive에서 최신 검사 결과를 불러오는 기능이 없습니다.
+
+1. [로컬 스크린샷 예제](examples/visual-qa/) 안내에 따라 예제 폴더에 Playwright와 Chromium을 설치하세요.
 2. 예제 폴더를 프로젝트로 연결하고 런처에서 권한 `3`을 고르세요.
 3. Gemini에서 앱을 선택한 뒤 이렇게 요청하세요.
 
