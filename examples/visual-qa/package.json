@@ -1,0 +1,13 @@
+{
+  "name": "future-worker-visual-qa-example",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "check:visual": "node scripts/visual-qa.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.65.2"
+  }
+}

@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Visual QA fixture</title>
+<style>
+  :root { color: #173b32; background: #e7f1e9; font: 18px/1.5 system-ui, sans-serif; }
+  * { box-sizing: border-box; }
+  body { display: grid; place-items: center; min-height: 100vh; margin: 0; padding: 24px; }
+  main { width: min(100%, 720px); padding: clamp(24px, 6vw, 72px); border-radius: 24px; background: white; }
+  h1 { margin: 0; font-size: clamp(32px, 7vw, 64px); line-height: 1; text-wrap: balance; }
+  p { max-width: 36ch; margin: 16px 0 32px; }
+  canvas { display: block; max-width: 100%; height: auto; }
+</style>
+<main id="app">
+  <h1>Visual QA fixture</h1>
+  <p>The verification code below is rendered as pixels.</p>
+  <canvas id="visual-marker" width="220" height="72" aria-label="Visual verification code"></canvas>
+</main>
+</html>
