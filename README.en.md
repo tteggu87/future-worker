@@ -28,15 +28,9 @@
 
 **Future Worker** connects Gemini web (`Custom apps`) to your local repositories with strict, operator-controlled boundaries. Explore codebases, apply verified multi-file patches, roll back edits via checkpoints, run allowlisted or full shell commands, and perform **Visual QA** by analyzing real rendered screenshots through Google Drive.
 
-```mermaid
-flowchart LR
-  G["Gemini Web<br/>(Custom App)"] -- "HTTPS + OAuth 2.0" --> T["Tailscale Funnel<br/>or HTTPS Proxy"]
-  T -- "Loopback :8798" --> GW["OAuth Gateway<br/>(SQLite + 1-Time Setup Key)"]
-  GW -- "Internal Bearer" --> MCP["Future Worker MCP Backend<br/>(Multi-Workspace · Checkpoints · Job Queue)"]
-  MCP --> WS["Local Repositories<br/>(Read · Patch · Git · Bash)"]
-  MCP --> VQA["Visual QA Engine<br/>(Playwright / Scripts · WebP)"]
-  VQA -- "rclone" --> GD["Google Drive<br/>(Private Run Folder)"]
-```
+<p align="center">
+  <img src="assets/architecture.webp" alt="Future Worker Architecture — MCP Workspace Bridge" width="100%" />
+</p>
 
 ## Key Capabilities
 
@@ -80,6 +74,10 @@ Keep the launcher window open while using Gemini. Press `Ctrl+C` to stop Future 
 ---
 
 ## Permission Tiers
+
+<p align="center">
+  <img src="assets/permission-model.webp" alt="Future Worker 4-Tier Permission & Safety Model" width="100%" />
+</p>
 
 | Tier | Mode | Allowed Capabilities | CLI Flags |
 | :---: | --- | --- | --- |
@@ -139,6 +137,10 @@ to fit the target repo's structure, verify with npm test, and summarize all chan
 ---
 
 ## Google Drive Visual QA
+
+<p align="center">
+  <img src="assets/visual-qa-loop.webp" alt="Autonomous UI Fix & Visual QA Loop" width="100%" />
+</p>
 
 ### Full Visual QA Engine (`--visual-qa-full`)
 Pass `--write --visual-qa-full` to enable the disk-backed Visual QA engine (`builtin-web` Playwright and `command` adapters, WebP normalization, pixel `diffRatio`, console/page/overflow `runtimeAudit`, Drive retention, and `list_workspace_jobs` / `get_workspace_job` / `cancel_workspace_job`). `playwright` and `sharp` are optional dependencies; without `sharp`, captures fall back gracefully to zero-dep WebP validation and hash diffing.

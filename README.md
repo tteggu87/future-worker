@@ -30,15 +30,9 @@
 
 복잡한 프록시 설정 없이 **Tailscale Funnel**로 1분 만에 HTTPS 종단점을 열 수 있으며, 모든 파일 접근·수정·명령 실행은 명시적인 권한 단계와 SHA-256 사전 검증, 롤백 체크포인트로 보호됩니다.
 
-```mermaid
-flowchart LR
-  G["Gemini Web<br/>(Custom App)"] -- "HTTPS + OAuth 2.0" --> T["Tailscale Funnel<br/>또는 HTTPS 프록시"]
-  T -- "Loopback :8798" --> GW["OAuth Gateway<br/>(SQLite + 1회용 설정 키)"]
-  GW -- "Internal Bearer" --> MCP["Future Worker MCP Backend<br/>(다중 워크스페이스 · 체크포인트 · 작업 큐)"]
-  MCP --> WS["로컬 프로젝트<br/>(읽기 · 패치 · Git · Bash)"]
-  MCP --> VQA["Visual QA 엔진<br/>(Playwright / 스크립트 · WebP)"]
-  VQA -- "rclone" --> GD["Google Drive<br/>(비공개 결과 폴더)"]
-```
+<p align="center">
+  <img src="assets/architecture.webp" alt="Future Worker Architecture — MCP Workspace Bridge" width="100%" />
+</p>
 
 ## 핵심 기능
 
@@ -93,6 +87,10 @@ cd future-worker
 ## 작업 권한 (4단계)
 
 Future Worker는 최소 권한 원칙을 따릅니다. 처음 연결할 때는 `1`로 시작하고 필요에 따라 단계를 높이세요.
+
+<p align="center">
+  <img src="assets/permission-model.webp" alt="Future Worker 4-Tier Permission & Safety Model" width="100%" />
+</p>
 
 | 단계 | 모드 | 허용되는 작업 | CLI 플래그 |
 | :---: | --- | --- | --- |
@@ -168,6 +166,10 @@ list_workspaces로 연결된 두 프로젝트를 확인하고,
 ## Google Drive 화면 검사 (Visual QA)
 
 Future Worker는 두 가지 Visual QA 모드를 제공합니다.
+
+<p align="center">
+  <img src="assets/visual-qa-loop.webp" alt="Autonomous UI Fix & Visual QA Loop" width="100%" />
+</p>
 
 ### A. 풀 Visual QA 엔진 (`--visual-qa-full`) — 권장
 `--write --visual-qa-full`로 시작하면 디스크 기반 지속성 작업 큐(`list_workspace_jobs`, `get_workspace_job`, `cancel_workspace_job`), Playwright `builtin-web` / `command` 어댑터, WebP 정규화 및 픽셀 `diffRatio` 비교, 콘솔·페이지 오류 및 가로 오버플로 `runtimeAudit`, Google Drive 자동 업로드 및 보관 정책까지 모두 사용할 수 있습니다.
