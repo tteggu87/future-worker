@@ -24,6 +24,7 @@ export interface CheckpointConfig {
 export interface WorkspaceConfig {
   defaultRoot: string;
   allowedRoots: string[];
+  requireWorkspaceId?: boolean;
   workspaceCatalog?: readonly WorkspaceCatalogEntry[];
   blockedGlobs: string[];
   contextDir: string;

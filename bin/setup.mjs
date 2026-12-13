@@ -64,7 +64,19 @@ export async function runSetup({ start, enroll, input = process.stdin, output = 
       if (['443', '8443', '10000'].includes(selected)) publicPort = Number(selected);
       else say('Choose 443, 8443, or 10000.');
     }
-    runtime = await start({ workspace, ...access, publicPort, signal });
+    const selection = { workspace, ...access, publicPort, signal };
+    try {
+      runtime = await start(selection);
+    } catch (error) {
+      if (error.code !== 'WORKSPACE_UPDATE_REQUIRED') throw error;
+      say('This replaces the entire project list for every client using this Gemini connection.');
+      say(`New project: ${JSON.stringify(workspace)}. Existing permissions will apply.`);
+      if ((await ask('Type UPDATE to keep the registration and replace the list, or Enter to cancel: ')).trim() !== 'UPDATE') {
+        say('Workspace list unchanged.');
+        return;
+      }
+      runtime = await start({ ...selection, updateWorkspaces: true });
+    }
     runtime.done.then(outcome => {
       if (!signal.aborted && (outcome?.error || outcome?.signal || (outcome?.code ?? 0) !== 0)) {
         funnelError = outcome?.error ?? new Error('Tailscale Funnel stopped. Reopen this launcher to reconnect.');
@@ -76,8 +88,12 @@ export async function runSetup({ start, enroll, input = process.stdin, output = 
     });
 
     if (!signal.aborted) {
-      say('\nIn Gemini web, open Settings → Connected Apps → Custom apps.');
-      say(`Add ${runtime.origin}/mcp. In Advanced features, copy the OAuth redirect URI.`);
+      if (runtime.updateWorkspaces) {
+        say('Workspace list updated. Keep your Gemini app and ask it to call list_workspaces. Press Enter below.');
+      } else {
+        say('\nIn Gemini web, open Settings → Connected Apps → Custom apps.');
+        say(`Add ${runtime.origin}/mcp. In Advanced features, copy the OAuth redirect URI.`);
+      }
       while (!signal.aborted) {
         const redirectUri = stripQuotes(await ask('Paste the Gemini redirect URI, or press Enter if already connected: '));
         if (!redirectUri) break;

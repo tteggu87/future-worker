@@ -33,6 +33,7 @@ import { workspaceProjects, type WorkspaceCatalogEntry } from "./workspaceCatalo
 export interface ServerOptions {
   root: string;
   roots?: readonly string[];
+  requireWorkspaceId?: boolean;
   workspaceCatalog?: readonly WorkspaceCatalogEntry[];
   write: boolean;
   writableRoots?: readonly string[];
@@ -88,6 +89,7 @@ export function createFutureWorkerServer(options: ServerOptions): McpServer {
   const contextDir = ".ai-bridge";
   const config: WorkspaceConfig = {
     defaultRoot: options.root,
+    requireWorkspaceId: options.requireWorkspaceId,
     allowedRoots,
     workspaceCatalog: options.workspaceCatalog,
     blockedGlobs: sharedGeminiBlockedGlobs([

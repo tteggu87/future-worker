@@ -11,6 +11,7 @@ import { GeminiCodexTasks } from "./extensions/geminiCodexTasks.js";
 import { GeminiJobs } from "./extensions/geminiJobs.js";
 import { sharedGeminiBlockedGlobs } from "./guard.js";
 import { createFutureWorkerServer } from "./mcp.js";
+import { loadPublishedSkills } from "./extensions/skillsCatalog.js";
 import { createVisualQa, type VisualQaOptions } from "./visualQa.js";
 import { VisualQa } from "./visualQa/runner.js";
 
@@ -86,6 +87,9 @@ export async function startBackend({
     maxReadBytes: 64_000,
     maxWriteBytes: 1_000_000
   };
+
+  // Validate root-dependent entries before accepting a new workspace list.
+  if (options.skillCatalogFile) loadPublishedSkills({ ...sharedConfig, skillCatalogFile: options.skillCatalogFile });
 
   const visualQa = visualQaConfig ? createVisualQa({ config: visualQaConfig, workspace: options.root }) : undefined;
   let visualQaRunner: VisualQa | undefined;

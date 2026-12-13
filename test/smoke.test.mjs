@@ -202,3 +202,16 @@ test('the CLI rejects OAuth state nested inside a case alias of the workspace', 
     await rm(scratch, { recursive: true, force: true });
   }
 });
+
+test('after a workspace change image batches use per-item IDs, including for a single remaining project', async () => {
+  await withWorkspace({ images: true, requireWorkspaceId: true }, async ({ client }) => {
+    const workspace_id = await workspaceId(client);
+    const path = 'pixel.png';
+    await assertDenied(client, 'view_image', { path });
+    await assertDenied(client, 'view_image', { images: [{ path }] });
+    await assertDenied(client, 'view_image', { images: [{ path, workspace_id: 'removed' }] });
+    const view = await call(client, 'view_image', { images: [{ path, workspace_id }] });
+    assert.ok(!view.isError);
+    assert.equal(view.structuredContent.workspace_id, workspace_id);
+  });
+});

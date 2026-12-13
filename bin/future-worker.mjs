@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import { createServer } from 'node:http';
@@ -7,6 +7,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { defaultStateRoot, openPrivateState } from '../gateway/state.mjs';
+import { acquireServerLease, prepareBinding, readBinding } from './instance.mjs';
 
 const defaultPort = 8798;
 const loopback = '127.0.0.1';
@@ -14,10 +15,10 @@ const usage = `Future Worker
 
 Usage:
   future-worker visual-qa-init [--config-dir PATH]
-  future-worker setup [--state-dir PATH] [--visual-qa-config PATH] [--visual-qa-full]
+  future-worker setup [--update-workspaces] [--state-dir PATH] [--visual-qa-config PATH] [--visual-qa-full]
   future-worker serve --workspace PATH [--workspace PATH ...] (--tailscale | --origin https://host)
     [--funnel-port 443|8443|10000] [--state-dir PATH] [--port PORT]
-    [--write] [--bash-safe | --bash-full] [--images]
+    [--update-workspaces] [--write] [--bash-safe | --bash-full] [--images]
     [--checkpoint-dir PATH] [--skills-config PATH] [--diagnostics-log PATH]
     [--visual-qa-config PATH | --visual-qa-full]
     [--codex-debate-config PATH] [--codex-task-config PATH] [--execution-config PATH] [--allow-guest-command]
@@ -26,7 +27,9 @@ Usage:
 
 The gateway listens on ${loopback}:${defaultPort} by default. Tailscale mode
 uses a foreground Funnel on a free public port. Manual mode uses your HTTPS
-proxy. Use a new --state-dir when switching projects or permissions.`;
+proxy. Stop the server before changing its workspace list. --update-workspaces
+replaces the entire list for all existing clients without re-enrollment.
+Use a new --state-dir when changing origin or permissions.`;
 
 function includesPath(parent, child) {
   const relative = path.relative(parent, child);
@@ -126,40 +129,6 @@ async function readVisualConfig(filename, roots, oauthState) {
   return { config, digest: createHash('sha256').update(JSON.stringify([canonicalPath, config])).digest('hex') };
 }
 
-function readBinding(state) {
-  try {
-    return JSON.parse(state.readText(path.join(state.root, 'instance.json')));
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
-    return undefined;
-  }
-}
-
-function bindInstance(state, binding) {
-  let existing = readBinding(state);
-  if (existing === undefined) {
-    if (fs.readdirSync(state.root).length) {
-      existing = readBinding(state);
-      if (existing === undefined) throw new Error('Choose an empty state directory for the first launch.');
-    } else {
-      const pending = path.join(state.root, `.instance-${randomUUID()}`);
-      state.writeTextExclusive(pending, JSON.stringify(binding) + '\n');
-      try {
-        fs.linkSync(pending, path.join(state.root, 'instance.json'));
-      } catch (error) {
-        if (error.code !== 'EEXIST') throw error;
-      } finally {
-        fs.unlinkSync(pending);
-      }
-      existing = readBinding(state);
-    }
-  }
-  if (!existing || Object.keys(existing).length !== Object.keys(binding).length ||
-      Object.entries(binding).some(([key, value]) => existing[key] !== value)) {
-    throw new Error('This state directory is bound to another origin, workspace, or permission set. Choose a new --state-dir.');
-  }
-}
-
 function httpsOrigin(value) {
   const parsed = value && URL.parse(value);
   if (!parsed || parsed.protocol !== 'https:' || !parsed.hostname ||
@@ -209,6 +178,10 @@ async function startRuntime({ values, signal }) {
     }
     return resolved;
   }))];
+  const updateWorkspaces = Boolean(values['update-workspaces']);
+  if (roots.some((parent, i) => roots.some((child, j) => i !== j && includesPath(parent, child)))) {
+    throw new Error('Choose non-overlapping workspace directories.');
+  }
   const root = roots[0];
   const write = values.write ?? false;
   const bashFull = values['bash-full'] ?? false;
@@ -245,14 +218,11 @@ async function startRuntime({ values, signal }) {
   const checkpointBase = values['checkpoint-dir']
     ? assertSeparatePrivatePath(values['checkpoint-dir'], 'The checkpoint directory', [...roots, stateDir])
     : undefined;
-  const checkpoints = checkpointBase
-    ? roots.map(r => ({
-        root: r,
-        directory: roots.length > 1
-          ? path.join(checkpointBase, createHash('sha256').update(r).digest('hex').slice(0, 16))
-          : checkpointBase
-      }))
-    : undefined;
+  let checkpoints;
+  if (checkpointBase) {
+    const { checkpointDirectoryForRoot } = await import('../dist/extensions/checkpoint.js');
+    checkpoints = roots.map(root => ({ root, directory: checkpointDirectoryForRoot(checkpointBase, root) }));
+  }
   const diagnosticsPath = values['diagnostics-log']
     ? assertSeparatePrivatePath(values['diagnostics-log'], 'The diagnostics log path', [...roots, stateDir])
     : undefined;
@@ -261,7 +231,7 @@ async function startRuntime({ values, signal }) {
     throw new Error('--allow-guest-command requires --execution-config.');
   }
   const sortedRoots = [...roots].sort();
-  bindInstance(privateState, {
+  const binding = {
     version: 1,
     origin,
     root,
@@ -278,16 +248,19 @@ async function startRuntime({ values, signal }) {
     ...(values['codex-task-config'] && { codexTasks: digestPrivateFile(values['codex-task-config']) }),
     ...(values['execution-config'] && { execution: digestPrivateFile(values['execution-config']) }),
     ...(allowGuestCommand && { allowGuestCommand: true })
-  });
+  };
   const [{ startBackend }, { createGeminiGateway }] = await Promise.all([
     import('../dist/http.js'), import('../gateway/gemini.mjs')
   ]);
+  const lease = acquireServerLease(privateState);
   let backend;
   let gateway;
   let listener;
   let activeFunnel;
   try {
+    const pending = prepareBinding(privateState, binding, updateWorkspaces);
     backend = await startBackend({
+      requireWorkspaceId: pending.requireWorkspaceId,
       root,
       roots,
       write,
@@ -306,15 +279,21 @@ async function startRuntime({ values, signal }) {
       allowGuestCommand
     });
     gateway = createGeminiGateway({ origin, stateDir, upstreamPort: backend.port, upstreamToken: backend.token, privateState });
-    listener = createServer({ headersTimeout: 10_000, requestTimeout: 135_000 }, gateway.app);
+    let ready = false;
+    listener = createServer({ headersTimeout: 10_000, requestTimeout: 135_000 }, (req, res) => {
+      if (!ready) return res.writeHead(503, { 'Retry-After': '1' }).end();
+      gateway.app(req, res);
+    });
     listener.listen(port, loopback);
     await once(listener, 'listening');
     signal?.throwIfAborted();
     activeFunnel = await tunnel?.start({ localPort: port, signal });
     signal?.throwIfAborted();
+    pending.commit();
+    ready = true;
   } catch (error) {
     await Promise.allSettled([closeListener(listener), backend?.close(), activeFunnel?.close()]);
-    gateway?.close();
+    try { gateway?.close(); } finally { lease.close(); }
     throw error;
   }
 
@@ -326,7 +305,7 @@ async function startRuntime({ values, signal }) {
     closing ??= (async () => {
       signal?.removeEventListener('abort', abort);
       const results = await Promise.allSettled([closeListener(listener), backend.close(), activeFunnel?.close()]);
-      gateway.close();
+      try { gateway.close(); } finally { lease.close(); }
       if (results.some(result => result.status === 'rejected')) throw new Error('Future Worker could not close cleanly.');
     })();
     closing.then(() => finish(outcome), error => finish({ code: 1, error }));
@@ -343,7 +322,7 @@ async function startRuntime({ values, signal }) {
   console.log(`Gemini MCP URL ${origin}/mcp`);
   console.log(`HTTPS proxy destination http://${loopback}:${port}`);
   if (visualQa) console.log('Google Drive Visual QA enabled for this project.');
-  return { origin, stateDir, close: () => close(), done };
+  return { origin, stateDir, close: () => close(), done, updateWorkspaces };
 }
 
 async function enroll({ origin, stateDir, redirectUri, privateState: openedState }) {
@@ -360,7 +339,7 @@ async function enroll({ origin, stateDir, redirectUri, privateState: openedState
 function parseOptions(command, args) {
   if (command === 'visual-qa-init') return parseArgs({ args, options: { 'config-dir': { type: 'string' } } }).values;
   const state = { 'state-dir': { type: 'string' } };
-  const visual = { 'visual-qa-config': { type: 'string' }, 'visual-qa-full': { type: 'boolean' } };
+  const visual = { 'update-workspaces': { type: 'boolean' }, 'visual-qa-config': { type: 'string' }, 'visual-qa-full': { type: 'boolean' } };
   const common = { ...state, origin: { type: 'string' }, tailscale: { type: 'boolean' }, 'funnel-port': { type: 'string' } };
   const options = command === 'serve' ? {
     ...common, ...visual,
@@ -410,8 +389,9 @@ async function main() {
     if (command === 'setup') {
       const { runSetup } = await import('./setup.mjs');
       await runSetup({
-        start: ({ workspace, write, bashMode, bashFull, images, publicPort: selectedPort, stateDir, signal }) => startRuntime({
+        start: ({ workspace, write, bashMode, bashFull, images, publicPort: selectedPort, stateDir, signal, updateWorkspaces }) => startRuntime({
           values: { workspace, write, images, tailscale: true, bashMode, 'bash-full': bashFull,
+            'update-workspaces': updateWorkspaces ?? values['update-workspaces'],
             'bash-safe': bashMode === 'safe', 'funnel-port': String(selectedPort),
             'state-dir': stateDir ?? values['state-dir'], 'visual-qa-config': values['visual-qa-config'],
             'visual-qa-full': values['visual-qa-full'] },

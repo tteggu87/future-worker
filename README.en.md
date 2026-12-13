@@ -86,7 +86,20 @@ Keep the launcher window open while using Gemini. Press `Ctrl+C` to stop Future 
 | **`4`** | **Edit + Images + Safe Bash** | Everything in `2` + allowlisted build/test/lint/typecheck checks only *(blocks arbitrary shell)* | `--write --images --bash-safe` |
 | **`3`** | **Edit + Images + Full Bash** | Everything in `2` + unrestricted shell commands as your local account | `--write --images --bash-full` |
 
-Changing workspaces, origins, or permissions requires a fresh `--state-dir` and re-enrollment; `instance.json` cryptographically binds your active settings.
+### Change projects without reconnecting Gemini
+
+Every client enrolled in this state directory receives the new list with its existing permissions. Finish active work and stop the server first. In the single-project launcher, select the same permissions and port, then type `UPDATE` to replace the **whole list** with the selected project. Press Enter to cancel.
+
+For the CLI, use your original options with `--update-workspaces` once and include **every project to keep**. For example, for a server already using the default Tailscale port and only `--write`:
+
+```sh
+npm start -- serve --tailscale --state-dir "/private/operator-state" --write \
+  --update-workspaces --workspace "/projects/app" --workspace "/projects/docs"
+```
+
+Restart normally with the new list thereafter. Ask Gemini to call `list_workspaces`. After a change use the returned `workspace_id` even for a single project. Previous IDs for removed projects no longer work. Project files stay on disk.
+
+A new origin, access level, checkpoint directory or extension configuration still needs a fresh `--state-dir` and enrollment. Use separate connections for different groups of clients.
 
 ---
 

@@ -96,7 +96,7 @@ export class WorkspaceManager {
   ) {}
 
   requiresWorkspaceId(): boolean {
-    return this.config.geminiProfile && this.config.allowedRoots.length > 1;
+    return this.config.geminiProfile && (this.config.allowedRoots.length > 1 || this.config.requireWorkspaceId === true);
   }
 
   private allowsRoot(root: string): boolean {
@@ -172,7 +172,7 @@ export class WorkspaceManager {
   getWorkspace(id?: string): Workspace {
     if (!id) {
       if (this.requiresWorkspaceId()) {
-        throw new WorkspaceError("workspace_id is required when multiple Gemini workspaces are available. Use list_workspaces to choose a project.");
+        throw new WorkspaceError("workspace_id is required for this connection. Use list_workspaces to choose a project.");
       }
       if (this.selectedWorkspaceId) {
         const selected = this.workspaces.get(this.selectedWorkspaceId);

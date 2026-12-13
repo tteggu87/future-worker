@@ -132,3 +132,35 @@ test('EOF and Ctrl+C cancel an in-progress startup', { timeout: 3000 }, async (c
     });
   }
 });
+
+test('setup changes only the workspace after an explicit local confirmation', { timeout: 5000 }, async t => {
+  for (const answer of ['', 'UPDATE']) {
+    await t.test(answer || 'cancel', async () => {
+      const screen = terminal();
+      const runtime = fakeWorker();
+      const calls = [];
+      const setup = runSetup({
+        ...screen,
+        start(options) {
+          calls.push(options);
+          if (!options.updateWorkspaces) throw Object.assign(new Error('Changed project'), { code: 'WORKSPACE_UPDATE_REQUIRED' });
+          return { ...runtime.worker, updateWorkspaces: true };
+        },
+        enroll() { assert.fail('The old enrollment should be retained.'); }
+      });
+      await screen.answer('Project folder', project);
+      await screen.answer('Choose 1, 2, or 3', '2');
+      await screen.answer('Funnel HTTPS port', '');
+      await screen.answer('Type UPDATE', answer);
+      if (answer) {
+        await screen.answer('Paste the Gemini redirect URI', '');
+        await screen.waitFor('Press Ctrl+C');
+        screen.input.end();
+      }
+      await setup;
+      assert.equal(calls.length, answer ? 2 : 1);
+      if (answer) assert.deepEqual(calls[1], { ...calls[0], updateWorkspaces: true });
+      assert.match(screen.transcript, answer ? /list_workspaces/ : /unchanged/);
+    });
+  }
+});

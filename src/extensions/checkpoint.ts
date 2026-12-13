@@ -178,6 +178,17 @@ function canonicalStatePath(directory: string): string {
   }
 }
 
+// Older single-workspace servers placed the journal directly in the base.
+// Keep using it if present; new and existing multi-root stores use a stable
+// per-root directory regardless of how many other projects are registered.
+export function checkpointDirectoryForRoot(base: string, root: string): string {
+  const scoped = path.join(base, sha256(root).slice(0, 16));
+  const scope = sha256(JSON.stringify([root, "future-worker"]));
+  const hasJournal = (dir: string) => [scope, scope + "-v2"].some(name =>
+    fs.lstatSync(path.join(dir, name), { throwIfNoEntry: false }) !== undefined);
+  return !hasJournal(scoped) && hasJournal(base) ? base : scoped;
+}
+
 export class CheckpointStore implements FileMutationJournal {
   private readonly base: string;
   private readonly directory: string;

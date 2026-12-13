@@ -31,7 +31,7 @@ export function registerImageTools(
     title: "Read Workspace Image",
     description: "Return existing workspace images as native image blocks and file metadata.",
     inputSchema: {
-      workspace_id: workspaceId,
+      workspace_id: workspaceId.optional().describe("For a single path only. For a batch, include the workspace ID in each item."),
       path: relativeFile.optional(),
       images: z.array(imageSchema).min(1).max(6).optional().describe("Existing workspace images in display order, up to six."),
       max_bytes: imageLimit
