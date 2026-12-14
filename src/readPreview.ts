@@ -2,8 +2,8 @@ import { constants } from "node:fs";
 import fsp from "node:fs/promises";
 import { classifyLanguage } from "./analysis/classify.js";
 import { matchDeclaration } from "./analysis/extract.js";
-import type { CodexProConfig } from "./config.js";
-import { sha256, textScanByteLimit, type ReadFileResult } from "./fsOps.js";
+import { readScanLimit, type CodexProConfig } from "./config.js";
+import { sha256, type ReadFileResult } from "./fsOps.js";
 import { CodexProError, displayPath, isSubpath, type PathGuard, type Workspace } from "./guard.js";
 import { redactSensitiveText } from "./redact.js";
 
@@ -14,6 +14,7 @@ type TruncationReason = "line_range" | "byte_budget" | "line_budget" | "response
 
 export interface ScanBudget { remaining: number }
 export class BatchScanBudgetExceeded extends CodexProError {}
+export class FileScanLimitExceeded extends CodexProError {}
 
 interface PreviewOptions {
   mode?: "lines" | "outline";
@@ -34,6 +35,7 @@ export interface ReadPreviewResult extends Omit<ReadFileResult, "startLine" | "e
   returned_bytes: number;
   truncation_reasons: TruncationReason[];
   clipped_line?: { line: number; source_bytes: number; returned_bytes: number; preview_bytes?: number };
+  sections?: Array<{ label: string; start_line: number | null; end_line: number | null; clipped_line?: ReadPreviewResult["clipped_line"] }>;
 }
 
 export async function readBoundedText(
@@ -50,7 +52,7 @@ export async function readBoundedText(
     if (!stat.isFile()) throw new CodexProError(`Not a file: ${relPath}`);
     guard.assertSingleLinkFile(stat);
     if (stat.size > limit) {
-      throw new CodexProError(`File is too large to scan (${stat.size} bytes). Limit: ${limit} bytes.`);
+      throw new FileScanLimitExceeded(`File is too large to scan (${stat.size} bytes). Limit: ${limit} bytes. Line ranges and max_bytes only limit the preview.`);
     }
 
     if (scanBudget && stat.size > scanBudget.remaining) throw new BatchScanBudgetExceeded("Batch scan budget exhausted.");
@@ -62,7 +64,7 @@ export async function readBoundedText(
       bytes += result.bytesRead;
       if (scanBudget) scanBudget.remaining -= result.bytesRead;
     }
-    if (bytes > limit) throw new CodexProError(`File is too large to scan. Limit: ${limit} bytes.`);
+    if (bytes > limit) throw new FileScanLimitExceeded(`File is too large to scan. Limit: ${limit} bytes.`);
 
     const latest = await handle.stat();
     const visible = await fsp.stat(canonical);
@@ -94,12 +96,44 @@ function utf8Prefix(bytes: Buffer, limit: number): Buffer {
   return bytes.subarray(0, end);
 }
 
-function outlineLineNumbers(filePath: string, lines: string[], start: number, end: number): number[] {
+// Keep a sparse index instead of allocating millions of strings for a short range.
+// Offsets are in the decoded string. Only strip a CR when it belongs to a CRLF.
+function indexLines(text: string) {
+  const stride = 256;
+  const offsets = [0];
+  let length = 1;
+  for (let i = text.indexOf("\n"); i !== -1; i = text.indexOf("\n", i + 1)) {
+    if (length % stride === 0) offsets.push(i + 1);
+    length++;
+  }
+  let next = 1, offset = 0;
+  return {
+    length,
+    line(n: number) {
+      if (n !== next) {
+        const block = Math.floor((n - 1) / stride);
+        offset = offsets[block];
+        for (let i = block * stride + 1; i < n; i++) offset = text.indexOf("\n", offset) + 1;
+      }
+      const start = offset;
+      const end = text.indexOf("\n", start);
+      next = n + 1;
+      offset = end + 1;
+      if (end === -1) return text.slice(start);
+      return text.slice(start, end > start && text[end - 1] === "\r" ? end - 1 : end);
+    }
+  };
+}
+
+type IndexedLines = ReturnType<typeof indexLines>;
+
+function outlineLineNumbers(filePath: string, lines: IndexedLines, start: number, end: number): number[] {
   const language = classifyLanguage(filePath);
   const matches: number[] = [];
+  // A Markdown range can start inside a fence opened on a preceding line.
   let fence = "";
   for (let n = language === "markdown" ? 1 : start; n <= end; n++) {
-    const line = n === 1 ? lines[0].replace(/^\uFEFF/, "") : lines[n - 1];
+    const line = n === 1 ? lines.line(1).replace(/^\uFEFF/, "") : lines.line(n);
     if (language !== "markdown") {
       if (matchDeclaration(language, line)) matches.push(n);
       continue;
@@ -130,6 +164,7 @@ function classifyLineEndings(text: string): NonNullable<ReadPreviewResult["line_
 type SnapshotMetadata = Pick<ReadPreviewResult, "path" | "totalLines" | "bytes" | "sha256" | "line_ending">;
 type SnapshotOptions = Pick<PreviewOptions, "includeLineEnding" | "redactPaths"> & { multipleRanges?: boolean };
 
+// Keep the guarded source and the redacted display lines stable across ranges and response sizing.
 export async function prepareTextPreviewSnapshot(
   config: CodexProConfig,
   guard: PathGuard,
@@ -139,10 +174,13 @@ export async function prepareTextPreviewSnapshot(
   scanBudget?: ScanBudget
 ) {
   const resolved = guard.resolve(workspace, filePath);
-  const input = await readBoundedText(guard, workspace, resolved.absPath, resolved.relPath, textScanByteLimit(config), scanBudget);
-  const originalLines = input.text.replace(/\r\n/g, "\n").split("\n");
+  const input = await readBoundedText(guard, workspace, resolved.absPath, resolved.relPath, config.maxReadScanBytes ?? readScanLimit(), scanBudget);
+  const originalLines = indexLines(input.text);
+  // Redact the whole source before any partial line can leave the tool.
   const masked = redactSensitiveText(input.text);
-  const safeLines = (options.redactPaths?.(masked) ?? masked).replace(/\r\n/g, "\n").split("\n");
+  const safe = options.redactPaths?.(masked) ?? masked;
+  const safeLines = safe === input.text ? originalLines : indexLines(safe);
+  if (safeLines.length !== originalLines.length) throw new CodexProError("Cannot map masked lines to the source.");
   const metadata: SnapshotMetadata = {
     path: resolved.relPath, totalLines: originalLines.length, bytes: input.bytes, sha256: sha256(input.text),
     ...(scanBudget || options.includeLineEnding ? { line_ending: classifyLineEndings(input.text) } : {})
@@ -150,6 +188,9 @@ export async function prepareTextPreviewSnapshot(
   let fullOutline: number[] | undefined;
   return {
     metadata,
+    lastContentLine: metadata.totalLines - Number(input.text.endsWith("\n")),
+    // Numbered output adds more bytes per line than CRLF normalization removes.
+    minNumberedBytes: safe.length,
     prepareRange(range: PreviewOptions) {
       return preparePreviewRange(config, metadata, originalLines, safeLines, range, scanBudget !== undefined, (start, end) => {
         if (!options.multipleRanges) return outlineLineNumbers(metadata.path, safeLines, start, end);
@@ -163,8 +204,8 @@ export async function prepareTextPreviewSnapshot(
 function preparePreviewRange(
   config: CodexProConfig,
   metadata: SnapshotMetadata,
-  originalLines: string[],
-  safeLines: string[],
+  originalLines: IndexedLines,
+  safeLines: IndexedLines,
   options: PreviewOptions,
   batch: boolean,
   getOutline: (start: number, end: number) => number[]
@@ -176,9 +217,6 @@ function preparePreviewRange(
     throw new CodexProError(`end_line (${requestedEnd}) must be >= start_line (${startLine}).`);
   }
 
-  if (options.mode === "outline" && safeLines.length !== totalLines) {
-    throw new CodexProError("Cannot map masked outline lines to the source.");
-  }
   const outline = options.mode === "outline" ? getOutline(startLine, requestedEnd) : undefined;
   return (previewBytes: number) => {
     const maxBytes = Math.min(previewBytes, config.maxReadBytes);
@@ -200,16 +238,20 @@ function preparePreviewRange(
         reasons.push("byte_budget");
         break;
       }
-      const content = Buffer.from(safeLines[line - 1], "utf8");
-      const displayed = utf8Prefix(content, Math.min(available, lineLimit));
+      const value = safeLines.line(line);
+      const limit = Math.min(available, lineLimit);
+      // One extra UTF-16 unit detects clipping without encoding a whole minified file.
+      const content = Buffer.from(value.slice(0, limit + 1), "utf8");
+      const displayed = utf8Prefix(content, limit);
       const clipped = displayed.length < content.length;
       if (clipped) {
         reasons.push(lineLimit < available ? "line_budget" : "byte_budget");
         if (displayed.length || batch) {
-          const sourceBytes = Buffer.byteLength(originalLines[line - 1]);
+          const previewBytes = Buffer.byteLength(value);
+          const sourceBytes = originalLines === safeLines ? previewBytes : Buffer.byteLength(originalLines.line(line));
           clippedLine = {
             line, source_bytes: sourceBytes, returned_bytes: displayed.length,
-            ...(batch && content.length !== sourceBytes ? { preview_bytes: content.length } : {})
+            ...(batch && previewBytes !== sourceBytes ? { preview_bytes: previewBytes } : {})
           };
         }
       }

@@ -2,13 +2,14 @@ import { constants, type Stats } from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { spawn } from "node:child_process";
-import type { CodexProConfig } from "./config.js";
+import { readScanLimit, type CodexProConfig } from "./config.js";
 import { explorationIgnoreGlobs, isExplorationNoisePath } from "./exploreIgnore.js";
 import { sameFileVersion } from "./fileImages.js";
-import { searchGuardedRipgrep, withGuardedRipgrep, type GuardedRipgrep } from "./guardedRipgrep.js";
+import { parsePositions, positionArgs, searchGuardedRipgrep, withGuardedRipgrep, type GuardedRipgrep } from "./guardedRipgrep.js";
 import type { Workspace } from "./guard.js";
 import { CodexProError, PathGuard } from "./guard.js";
-import { listFiles, textScanByteLimit } from "./fsOps.js";
+import { listFiles } from "./fsOps.js";
+import { readBoundedText } from "./readPreview.js";
 import { redactSensitiveText } from "./redact.js";
 import { DEFAULT_ANALYSIS_LIMITS, searchWorkspaceStructured, type AnalysisSearchIntent, type StructuredSearchResult } from "./analysis/index.js";
 
@@ -111,15 +112,53 @@ export async function searchBackendStatus(): Promise<SearchBackendStatus> {
   };
 }
 
-function truncateLine(line: string, max = 400): string {
-  if (line.length <= max) return line;
-  return `${line.slice(0, max)}…`;
+// Mask before selecting any lines. Keep a cursor rather than splitting an
+// entire large file into an array of strings. ripgrep reports UTF-8 columns.
+function excerpts(source: string, options: SearchOptions) {
+  const safe = redactSensitiveText(source);
+  let current = 1, offset = 0;
+  return (line: number, column = 1) => {
+    if (line < current) { current = 1; offset = 0; }
+    while (current < line) {
+      const end = safe.indexOf("\n", offset);
+      if (end < 0) return "";
+      offset = end + 1;
+      current++;
+    }
+    const end = safe.indexOf("\n", offset);
+    const value = safe.slice(offset, end < 0 ? undefined : end).replace(/\r$/, "");
+    if (value.length <= 400) return value;
+    const literal = options.regex ? -1 : value.indexOf(options.query);
+    const hit = literal >= 0 ? literal : Buffer.from(value).subarray(0, column - 1).toString("utf8").length;
+    let first = Math.max(0, Math.min(hit - 120, value.length - 400));
+    let last = first + 400;
+    if (first && /[\uDC00-\uDFFF]/.test(value[first])) first--;
+    if (last < value.length && /[\uDC00-\uDFFF]/.test(value[last])) last++;
+    return (first ? "…" : "") + value.slice(first, last) + (last < value.length ? "…" : "");
+  };
+}
+
+// Position records may be much smaller than the excerpts they address.
+// Charge the returned snippets as well as the ripgrep pipe.
+function limitExcerpts(matches: SearchResult["matches"], budget: number): boolean {
+  for (const [index, match] of matches.entries()) {
+    budget -= Buffer.byteLength(`${match.path}:${match.line}: ${match.text}\n`);
+    if (budget < 0) {
+      matches.length = index;
+      return true;
+    }
+  }
+  return false;
+}
+
+function readHint(matches: SearchResult["matches"]) {
+  return matches.length ? "\nFor surrounding lines use read with the matching path and around_line set to the line number." : "";
 }
 
 async function runRipgrep(config: CodexProConfig, guard: PathGuard, workspace: Workspace, options: SearchOptions): Promise<SearchResult> {
   const target = guard.resolve(workspace, options.root ?? ".");
   const info = await fsp.stat(target.absPath);
-  const fileByteLimit = textScanByteLimit(config);
+  const fileByteLimit = config.maxReadScanBytes ?? readScanLimit();
   const coverage: SearchCoverage = { scannedFiles: null, scannedBytes: null, fileLimit: null, byteLimit: null, fileByteLimit, reasons: [] };
   if (info.isFile() && info.size > fileByteLimit) {
     return {
@@ -129,10 +168,7 @@ async function runRipgrep(config: CodexProConfig, guard: PathGuard, workspace: W
     };
   }
   if (!info.isFile() && !info.isDirectory()) throw new CodexProError("Search target is not a regular file or directory.");
-  const args = [
-    "--json", "--line-number", "--with-filename", "--no-heading", "--color=never",
-    "--max-columns", "500", "--max-count", String(options.maxResults + 1), "--max-filesize", String(fileByteLimit)
-  ];
+  const args = [...positionArgs, "--max-count", String(options.maxResults + 1), "--max-filesize", String(fileByteLimit)];
   if (!options.regex) args.push("--fixed-strings");
   if (options.includeHidden) args.push("--hidden");
   for (const glob of config.blockedGlobs) args.push("-g", `!${glob}`);
@@ -141,9 +177,8 @@ async function runRipgrep(config: CodexProConfig, guard: PathGuard, workspace: W
     for (const glob of explorationIgnoreGlobs(target.relPath)) args.push("-g", glob);
   }
   args.push("-e", options.query, "--", target.absPath);
-  if (config.geminiProfile) args.unshift("--no-config");
 
-  return new Promise((resolve, reject) => {
+  const { stdout, outputLimited } = await new Promise<{ stdout: string; outputLimited: boolean }>((resolve, reject) => {
     const env = config.geminiProfile
       ? { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, NO_COLOR: "1" }
       : { ...process.env, NO_COLOR: "1" };
@@ -155,6 +190,7 @@ async function runRipgrep(config: CodexProConfig, guard: PathGuard, workspace: W
       if (outputLimited) return;
       stdout += chunk;
       if (Buffer.byteLength(stdout, "utf8") > config.maxOutputBytes) {
+        stdout = Buffer.from(stdout).subarray(0, config.maxOutputBytes).toString("utf8");
         outputLimited = true;
         child.kill("SIGTERM");
       }
@@ -170,57 +206,63 @@ async function runRipgrep(config: CodexProConfig, guard: PathGuard, workspace: W
         reject(new CodexProError(stderr.trim() || `ripgrep failed with exit code ${code}`));
         return;
       }
-      const matches: Array<{ path: string; line: number; text: string }> = [];
-      const lines = stdout.split("\n").filter(Boolean);
-      let visibleMatches = 0;
-      for (const line of lines) {
-        let value: any;
-        try {
-          value = JSON.parse(line);
-        } catch (error) {
-          if (outputLimited) continue;
-          reject(new CodexProError(`ripgrep returned malformed JSON: ${error instanceof Error ? error.message : String(error)}`));
-          return;
-        }
-        if (value.type === "summary") {
-          const stats = value.data?.stats;
-          if (Number.isSafeInteger(stats?.searches)) coverage.scannedFiles = stats.searches;
-          if (Number.isSafeInteger(stats?.bytes_searched)) coverage.scannedBytes = stats.bytes_searched;
-          continue;
-        }
-        if (value.type !== "match") continue;
-        const absPath = path.resolve(value.data?.path?.text ?? "");
-        const rel = path.relative(workspace.root, absPath).split(path.sep).join("/");
-        if (rel.startsWith("..")) continue;
-        if (guard.isBlockedRelativePath(rel)) continue;
-        const fromSearchRoot = path.relative(target.absPath, absPath).split(path.sep).join("/");
-        if (!options.includeIgnored && isExplorationNoisePath(fromSearchRoot)) continue;
-        visibleMatches += 1;
-        if (matches.length >= options.maxResults) continue;
-        const lineText = String(value.data?.lines?.text ?? "").replace(/\r?\n$/, "");
-        matches.push({ path: rel || ".", line: Number(value.data?.line_number ?? 0), text: redactSensitiveText(truncateLine(lineText)) });
-      }
-      const matchLimitReached = visibleMatches > matches.length;
-      if (outputLimited) coverage.reasons.push("output");
-      if (matchLimitReached) coverage.reasons.push("matches");
-      const excluded = info.isFile() && coverage.scannedFiles === 0 && !outputLimited;
-      if (excluded) {
-        coverage.reasons.push("filtered");
-        coverage.skipped = { filteredFiles: 1 };
-      }
-      const truncated = coverage.reasons.length > 0;
-      let text = matches.map((m) => `${m.path}:${m.line}: ${m.text}`).join("\n") ||
-        (excluded ? "Selected file not searched after applying the search filters." :
-          truncated ? "No matches within scan budget." : "No matches in the files searched by ripgrep.");
-      if (outputLimited || matchLimitReached) {
-        const limit = outputLimited ? `the ${config.maxOutputBytes}-byte output limit` : `the ${options.maxResults}-result limit`;
-        text += `\nSearch reached ${limit}. Retry with a narrower path or glob.`;
-      } else if (!matches.length && !excluded) {
-        text += `\nSearch applies text detection, filters, and a ${fileByteLimit}-byte per-file limit.`;
-      }
-      resolve({ text, matches, truncated, used: "ripgrep", coverage });
+      resolve({ stdout, outputLimited });
     });
   });
+  const positions = parsePositions(stdout, outputLimited ? "output" : undefined);
+  coverage.scannedFiles = positions.scannedFiles;
+  coverage.scannedBytes = positions.scannedBytes;
+  const matches: SearchResult["matches"] = [];
+  let visibleMatches = 0;
+  let previous = "";
+  let excerpt: ReturnType<typeof excerpts> | undefined;
+  let unreadable = 0;
+  const budget = { remaining: config.analysisLimits?.maxScannedBytes ?? DEFAULT_ANALYSIS_LIMITS.maxScannedBytes };
+  for (const match of positions.matches) {
+    const absPath = path.resolve(match.snapshot);
+    const rel = path.relative(workspace.root, absPath).split(path.sep).join("/");
+    if (rel.startsWith("..") || guard.isBlockedRelativePath(rel)) continue;
+    const fromSearchRoot = path.relative(target.absPath, absPath).split(path.sep).join("/");
+    if (!options.includeIgnored && isExplorationNoisePath(fromSearchRoot)) continue;
+    if (matches.length >= options.maxResults) { visibleMatches++; break; }
+    if (previous !== rel) {
+      previous = rel;
+      excerpt = undefined;
+      try {
+        const resolved = guard.resolve(workspace, rel);
+        const input = await readBoundedText(guard, workspace, resolved.absPath, rel, fileByteLimit, budget);
+        excerpt = excerpts(input.text, options);
+      } catch { unreadable++; }
+    }
+    if (!excerpt) continue;
+    matches.push({ path: rel, line: match.line, text: excerpt(match.line, match.column) });
+    visibleMatches++;
+  }
+  if (unreadable) {
+    coverage.reasons.push("unreadable");
+    coverage.skipped = { unreadableFiles: unreadable };
+  }
+  const matchLimitReached = visibleMatches > matches.length;
+  const snippetsLimited = limitExcerpts(matches, config.maxOutputBytes);
+  if (outputLimited || snippetsLimited) coverage.reasons.push("output");
+  if (matchLimitReached) coverage.reasons.push("matches");
+  const excluded = info.isFile() && coverage.scannedFiles === 0 && !outputLimited;
+  if (excluded) {
+    coverage.reasons.push("filtered");
+    coverage.skipped = { filteredFiles: 1 };
+  }
+  const truncated = coverage.reasons.length > 0;
+  let text = matches.map((m) => `${m.path}:${m.line}: ${m.text}`).join("\n") ||
+    (excluded ? "Selected file not searched after applying the search filters." :
+      truncated ? "No matches within scan budget." : "No matches in the files searched by ripgrep.");
+  if (outputLimited || snippetsLimited || matchLimitReached) {
+    const limit = outputLimited || snippetsLimited ? `the ${config.maxOutputBytes}-byte output limit` : `the ${options.maxResults}-result limit`;
+    text += `\nSearch reached ${limit}. Retry with a narrower path or glob.`;
+  } else if (!matches.length && !excluded) {
+    text += `\nSearch applies text detection, filters, and a ${fileByteLimit}-byte per-file limit.`;
+  }
+  if (unreadable) text += "\nSome matches could not be previewed within the scan policy. Retry with a narrower path.";
+  return { text: text + readHint(matches), matches, truncated, used: "ripgrep", coverage };
 }
 
 async function runBoundedSearch(config: CodexProConfig, guard: PathGuard, workspace: Workspace, options: SearchOptions, regex?: GuardedRipgrep): Promise<SearchResult> {
@@ -243,7 +285,7 @@ async function runBoundedSearch(config: CodexProConfig, guard: PathGuard, worksp
   const staged = new Map<string, { relative: string; state: Stats }>();
   const matches: Array<{ path: string; line: number; text: string }> = [];
   let visibleMatches = 0;
-  const fileByteLimit = textScanByteLimit(config);
+  const fileByteLimit = config.maxReadScanBytes ?? readScanLimit();
   const reasons: SearchCoverage["reasons"] = files.length > fileLimit ? ["files"] : [];
   let scannedFiles = 0;
   let scannedBytes = 0;
@@ -256,8 +298,7 @@ async function runBoundedSearch(config: CodexProConfig, guard: PathGuard, worksp
     if (regex?.signal.aborted || visibleMatches > options.maxResults) break;
     try {
       const resolved = guard.resolve(workspace, rel);
-      const handle = await fsp.open(resolved.absPath, regex
-        ? constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0) : "r");
+      const handle = await fsp.open(resolved.absPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
       let buffer: Buffer;
       let stat: Stats;
       try {
@@ -270,7 +311,7 @@ async function runBoundedSearch(config: CodexProConfig, guard: PathGuard, worksp
           nextPath = resolved.relPath;
           break;
         }
-        if (regex && !sameFileVersion(stat, await fsp.lstat(guard.resolve(workspace, rel).absPath))) {
+        if (!sameFileVersion(stat, await fsp.lstat(guard.resolve(workspace, rel).absPath))) {
           unreadableFiles++; continue;
         }
         buffer = Buffer.allocUnsafe(stat.size);
@@ -282,9 +323,8 @@ async function runBoundedSearch(config: CodexProConfig, guard: PathGuard, worksp
           scannedBytes += bytesRead;
         }
         if (regex?.signal.aborted) break;
-        if (offset !== buffer.length ||
-            (regex && (!sameFileVersion(stat, await handle.stat()) ||
-              !sameFileVersion(stat, await fsp.lstat(guard.resolve(workspace, rel).absPath))))) {
+        if (offset !== buffer.length || !sameFileVersion(stat, await handle.stat()) ||
+            !sameFileVersion(stat, await fsp.lstat(guard.resolve(workspace, rel).absPath))) {
           unreadableFiles++; continue;
         }
       } finally {
@@ -302,16 +342,20 @@ async function runBoundedSearch(config: CodexProConfig, guard: PathGuard, worksp
         continue;
       }
       scannedFiles++;
-      const lines = buffer.toString("utf8").split(/\r?\n/);
-      for (let i = 0; i < lines.length; i += 1) {
-        const line = lines[i];
-        if (line.includes(options.query)) {
-          visibleMatches += 1;
-          if (matches.length < options.maxResults) {
-            matches.push({ path: rel, line: i + 1, text: redactSensitiveText(truncateLine(line)) });
-          }
-          if (visibleMatches > options.maxResults) break;
-        }
+      const source = buffer.toString("utf8");
+      if (!source.includes(options.query) || options.query.includes("\n")) continue;
+      const excerpt = excerpts(source, options);
+      let number = 1, offset = 0;
+      for (;;) {
+        const hit = source.indexOf(options.query, offset);
+        if (hit < 0) break;
+        for (let i = offset; i < hit; i++) if (source.charCodeAt(i) === 10) number++;
+        if (++visibleMatches > options.maxResults) break;
+        matches.push({ path: rel, line: number, text: excerpt(number) });
+        const end = source.indexOf("\n", hit);
+        if (end < 0) break;
+        number++;
+        offset = end + 1;
       }
     } catch (error) {
       if (!(error instanceof CodexProError)) unreadableFiles++;
@@ -321,31 +365,34 @@ async function runBoundedSearch(config: CodexProConfig, guard: PathGuard, worksp
     const result = await searchGuardedRipgrep(regex, options.query, options.maxResults, config.maxOutputBytes);
     regexCoverage = { scannedFiles: result.scannedFiles, scannedBytes: result.scannedBytes };
     if (result.limit) reasons.push(result.limit);
-    const accepted = new Map<string, boolean>();
+    let previous = "";
+    let excerpt: ReturnType<typeof excerpts> | undefined;
     for (const match of result.matches) {
       const origin = staged.get(match.snapshot);
       if (!origin) throw new CodexProError("Ripgrep returned a result outside its search snapshot.");
-      if (!accepted.has(match.snapshot)) {
-        let valid = false;
+      if (match.snapshot !== previous) {
+        previous = match.snapshot;
+        excerpt = undefined;
         try {
-          valid = sameFileVersion(origin.state, await fsp.lstat(guard.resolve(workspace, origin.relative).absPath));
-        } catch {
-          // A source path was removed or is no longer eligible.
-        }
-        if (!valid) unreadableFiles++;
-        accepted.set(match.snapshot, valid);
+          // Only operator-owned snapshots can supply excerpts. Recheck that
+          // the source path is still allowed and describes the same file.
+          const source = await fsp.readFile(path.join(regex.directory, match.snapshot), "utf8");
+          if (sameFileVersion(origin.state, await fsp.lstat(guard.resolve(workspace, origin.relative).absPath))) {
+            excerpt = excerpts(source, options);
+          }
+        } catch { /* A source path was removed or is no longer eligible. */ }
+        if (!excerpt) unreadableFiles++;
       }
-      if (accepted.get(match.snapshot)) {
-        matches.push({ path: origin.relative, line: match.line, text: truncateLine(redactSensitiveText(match.text)) });
-      }
+      if (excerpt) matches.push({ path: origin.relative, line: match.line, text: excerpt(match.line, match.column) });
     }
   } else if (visibleMatches > matches.length) {
     reasons.push("matches");
   }
+  if (limitExcerpts(matches, config.maxOutputBytes) && !reasons.includes("output")) reasons.push("output");
   const limits = reasons.map((reason) => {
     if (reason === "files") return `${fileLimit}-file candidate limit`;
     if (reason === "bytes") return `${byteLimit}-byte limit before ${JSON.stringify(nextPath)}`;
-    if (reason === "output") return `${config.maxOutputBytes}-byte ripgrep output limit`;
+    if (reason === "output") return `${config.maxOutputBytes}-byte search output limit`;
     if (reason === "time") return "ripgrep search deadline";
     return `${options.maxResults}-result limit`;
   });
@@ -394,7 +441,7 @@ async function runBoundedSearch(config: CodexProConfig, guard: PathGuard, worksp
     text += `\nSearch reached the ${limits.join(", ")} after ${work}. Retry with a narrower path or glob.`;
   }
   if (notices.length) text += `\n${notices.join(" ")}`;
-  return { text, matches, truncated, used: regex ? "ripgrep" : "node", coverage };
+  return { text: text + readHint(matches), matches, truncated, used: regex ? "ripgrep" : "node", coverage };
 }
 
 export async function searchWorkspace(config: CodexProConfig, guard: PathGuard, workspace: Workspace, rawOptions: Partial<SearchOptions>): Promise<SearchResult> {

@@ -6,7 +6,8 @@ import { applyGeminiEdits, applyGeminiPatch } from "../extensions/geminiPatch.js
 import { editTextFile, writeTextFile } from "../fsOps.js";
 import { CodexProError, isSubpath, type Workspace } from "../guard.js";
 import { pathRedactions, redactPathsInText } from "../pathLabels.js";
-import { readTextPreview } from "../readPreview.js";
+import { DEFAULT_PREVIEW_BYTES, prepareTextPreviewSnapshot } from "../readPreview.js";
+import { prepareReadView, readRanges, readViewFields, sectionSummary, validateView } from "./readViews.js";
 import { MAX_EDIT_HUNKS } from "../textEdits.js";
 import { batchReadFiles, readBatchToolResult } from "./batchRead.js";
 import type { CheckpointJournal } from "./checkpoint.js";
@@ -48,12 +49,11 @@ export function registerReadTool(
         workspace_id: readWorkspaceId,
         path: batch ? singlePath.optional() : singlePath,
         ...(batch && { files: batchReadFiles.optional() }),
-        mode: z.enum(["lines", "outline"]).optional().describe("Defaults to lines. Outline previews recognized declarations or Markdown headings with their source line numbers."),
-        start_line: z.number().int().min(1).optional().describe("First line to read. Default: 1."),
-        end_line: z.number().int().min(1).optional().describe("Last line to read. Default: end of file."),
+        ...readViewFields,
+        ranges: readRanges.optional().describe("Read up to 32 inclusive line ranges from one path in the given order. Use instead of other selectors."),
         max_bytes: z.number().int().min(1000).max(2_000_000).optional().describe(batch
-          ? "Maximum preview bytes shared by all requested files. Defaults to 64 KiB, bounded by server policy. With files, put line ranges and mode on each entry."
-          : "Maximum returned preview bytes. Defaults to 64 KiB with up to 16 KiB per line. Capped by server config.")
+          ? "Maximum preview bytes shared by all requested files. Defaults to 64,000 bytes, bounded by server policy. With files, put line ranges and mode on each entry."
+          : "Maximum returned preview bytes. Defaults to 64,000 bytes with up to 16 KiB per line. Capped by server config.")
       },
       annotations: READ_ONLY_ANNOTATIONS
     },
@@ -63,28 +63,29 @@ export function registerReadTool(
       if (batch) {
         if ((args.path === undefined) === (args.files === undefined)) throw new CodexProError("Provide exactly one of path or files.");
         if (args.files !== undefined) {
-          if (args.mode !== undefined || args.start_line !== undefined || args.end_line !== undefined) {
-            throw new CodexProError("With files, put mode, start_line and end_line on the file entries.");
+          if (args.ranges || Object.keys(readViewFields).some(key => args[key] !== undefined)) {
+            throw new CodexProError("With files, put all line selections on the file entries.");
           }
           return readBatchToolResult(config, guard, workspace, args.files, args.max_bytes,
             paths.length ? text => redactPathsInText(text, paths) : undefined);
         }
       }
-      const result = await readTextPreview(config, guard, workspace, args.path, {
-        mode: args.mode,
+      validateView(args);
+      const snapshot = await prepareTextPreviewSnapshot(config, guard, workspace, args.path, {
         includeLineEnding: true,
-        startLine: args.start_line,
-        endLine: args.end_line,
-        maxBytes: args.max_bytes,
         redactPaths: paths.length ? (text) => redactPathsInText(text, paths) : undefined
       });
+      const preview = prepareReadView(snapshot, args, args.max_bytes);
+      const result = preview(Math.min(args.max_bytes ?? DEFAULT_PREVIEW_BYTES, config.maxReadBytes));
       const clipped = result.clipped_line;
       const budgetHit = result.truncation_reasons.some(reason => reason !== "line_range");
       const notice = clipped
         ? `Preview clipped line ${clipped.line} to ${clipped.returned_bytes} bytes. The source line is ${clipped.source_bytes} bytes.`
         : budgetHit ? "Preview stopped at its byte limit." : "";
       const hint = budgetHit ? "\nUse max_bytes, a narrower line range, or search for more context. Read the complete target line before editing." : "";
-      const range = result.outline_matches === undefined
+      const range = result.sections
+        ? `${sectionSummary(result)}  ·  ${snapshot.lastContentLine} lines\nExcerpts only. Use around_line or start_line/end_line for omitted context.`
+        : result.outline_matches === undefined
         ? `Lines: ${result.startLine}-${result.endLine} of ${result.totalLines}`
         : [
           `Outline: ${result.outline_returned} of ${result.outline_matches} matching lines returned.`,
@@ -145,6 +146,8 @@ export function registerFileMutationTools(
   );
 
   const editFields = {
+    start_line: z.int().min(1).optional().describe("Match from this 1-based line. In ordered edits, count after earlier replacements."),
+    end_line: z.int().min(1).optional().describe("Last eligible line, inclusive. Set both bounds to the same line to target one occurrence."),
     old_text: z.string().min(1).describe("Exact non-empty text to replace."),
     new_text: z.string().describe("Replacement text. Use an empty string to delete the matched text."),
     replace_all: z.boolean().optional().describe("Replace all occurrences. Default: false."),
@@ -169,7 +172,7 @@ export function registerFileMutationTools(
     },
     async (args) => {
       const multiple = args.edits !== undefined;
-      if (multiple ? [args.old_text, args.new_text, args.replace_all, args.expected_replacements].some(value => value !== undefined)
+      if (multiple ? [args.old_text, args.new_text, args.replace_all, args.expected_replacements, args.start_line, args.end_line].some(value => value !== undefined)
         : args.old_text === undefined || args.new_text === undefined) {
         throw new CodexProError("Provide either edits or both old_text and new_text, with single-replacement options only in the second form.");
       }
@@ -179,6 +182,7 @@ export function registerFileMutationTools(
       const result = await editTextFile(config, guard, workspace, args.path, String(args.old_text ?? ""), String(args.new_text ?? ""), {
         replaceAll: parseBool(args.replace_all, false),
         expectedReplacements: args.expected_replacements,
+        startLine: args.start_line, endLine: args.end_line,
         expectedSha256: args.expected_sha256,
         edits: args.edits,
         journal: checkpointStore

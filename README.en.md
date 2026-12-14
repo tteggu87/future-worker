@@ -45,6 +45,18 @@
 
 ---
 
+### Reading large files
+
+With just a path, `read` returns the whole file when it fits. For longer files it samples the beginning, middle and end, up to 21 lines each. An ellipsis separates excerpts. Use `mode` to select `head`, `middle`, `tail`, `overview`, sequential `lines` or an `outline`. For example, `{"around_line":420,"line_count":11}` requests line 420 with five lines on either side. Use `line_count: 1` for that line alone.
+
+For disjoint excerpts, pass `{"ranges":[{"start_line":1,"end_line":5},{"start_line":400,"end_line":410}]}`. Line numbers start at 1. Both endpoints are inclusive. With `files`, set selectors per entry. Request up to 32 ranges in total. Each file is checked for sensitive values and hashed once. Check for clipped lines before editing.
+
+The preview limit is 64,000 bytes. The per-file scan limit defaults to 8 MiB. Set `FUTURE_WORKER_MAX_READ_SCAN_BYTES` before launch to adjust it up to 32 MiB. Batch requests share 8 MiB, so use a single `path` for larger files. Text search and partial edits use the same per-file scan limit.
+
+Search shows context near hits on long lines. Check the matching line with `read` and `around_line`, then supply the current SHA-256 and path to `edit`. For example, `{"start_line":420,"end_line":420,"old_text":"Draft","new_text":"Ready"}` restricts an exact replacement to line 420. The same bounds work in `apply_patch.changes[].edits[]`. Each edit uses the line numbers after previous edits. Work from bottom to top to keep earlier lines stable. Workspace search, full writes and input payloads retain their budgets. Large changes can return partial previews.
+
+Checkpoint retention normally uses up to 50 MiB per workspace. A restore can use up to 66 MiB for the pinned backup and inverse copy. Keep a compatible reader while checkpoints over 5 MiB remain.
+
 ## Requirements
 
 - **OS**: macOS or Windows

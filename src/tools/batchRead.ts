@@ -3,29 +3,26 @@ import { z } from "zod";
 import type { CodexProConfig } from "../config.js";
 import { CodexProError, type PathGuard, type Workspace } from "../guard.js";
 import {
-  BatchScanBudgetExceeded, DEFAULT_PREVIEW_BYTES, prepareTextPreview, prepareTextPreviewSnapshot,
+  BatchScanBudgetExceeded, DEFAULT_PREVIEW_BYTES, FileScanLimitExceeded, prepareTextPreviewSnapshot,
   type ReadPreviewResult, type ScanBudget
 } from "../readPreview.js";
 import { textResult } from "./contracts.js";
+import { prepareReadView, readRanges, readViewFields, sectionSummary, validateView } from "./readViews.js";
 
 const MAX_BATCH_FILES = 32;
 const MAX_SCAN_BYTES = 8 * 1024 * 1024;
 const MAX_RESULT_BYTES = 512 * 1024;
 
-const lineRange = z.strictObject({ start_line: z.int().min(1), end_line: z.int().min(1) });
-type LineRange = z.infer<typeof lineRange>;
-const batchRanges = z.array(lineRange).min(1).max(MAX_BATCH_FILES);
+type LineRange = z.infer<typeof readRanges>[number];
 const batchFile = z.strictObject({
   path: z.string().min(1).max(512).describe("Workspace-relative file path, up to 512 UTF-8 bytes."),
-  mode: z.enum(["lines", "outline"]).optional(),
-  start_line: z.int().min(1).optional(),
-  end_line: z.int().min(1).optional(),
-  ranges: batchRanges
+  ...readViewFields,
+  ranges: readRanges
     .describe("Inclusive line ranges from one file snapshot. Use instead of start_line and end_line.").optional()
 });
 type BatchFile = z.infer<typeof batchFile>;
 export const batchReadFiles = z.array(batchFile).min(1).max(MAX_BATCH_FILES).describe(
-  'Put distinct paths in one array. Use start_line/end_line for one range or ranges for several from the same file. Up to 32 ranges across the request, counting each item without ranges as one. Each item may select lines or outline mode.'
+  'Put distinct paths in one array. Select a view on each entry or use ranges for multiple intervals. Up to 32 ranges across the request, counting each item without ranges as one.'
 );
 
 type LineRetry = { workspace_id: string; path: string; start_line: number; end_line: number; max_bytes: number };
@@ -58,14 +55,9 @@ function validatePaths(files: readonly BatchFile[]): void {
     const normalized = path.posix.normalize(name).replace(/\/$/, "");
     const key = process.platform === "linux" ? normalized : normalized.normalize("NFC").toLowerCase();
     if (normalized === "." || seen.has(key)) throw new CodexProError("Provide distinct normalized file paths.");
+    validateView(file);
     if (file.ranges !== undefined) {
-      if (!batchRanges.safeParse(file.ranges).success ||
-          file.start_line !== undefined || file.end_line !== undefined) {
-        throw new CodexProError("Provide a nonempty ranges array without start_line or end_line on the file.");
-      }
-      if (file.ranges.some(range => range.end_line < range.start_line)) {
-        throw new CodexProError("Each range's end_line must be greater than or equal to start_line.");
-      }
+      if (!readRanges.safeParse(file.ranges).success) throw new CodexProError("Provide 1 to 32 ranges per file.");
     } else if (file.start_line !== undefined && file.end_line !== undefined && file.end_line < file.start_line) {
       throw new CodexProError("end_line must be greater than or equal to start_line.");
     }
@@ -81,11 +73,12 @@ function renderEntry(entry: BatchEntry, redactPaths?: (text: string) => string) 
   if (entry.status === "ok") {
     title += `  sha256=${entry.sha256}  line_ending=${entry.line_ending}`;
     if ("text" in entry) {
-      title += `  lines=${entry.startLine ?? "-"}-${entry.endLine ?? "-"}  truncated=${entry.truncated}` +
+      title += `  lines=${sectionSummary(entry) ?? `${entry.startLine ?? "-"}-${entry.endLine ?? "-"}`}  truncated=${entry.truncated}` +
         (entry.truncated ? ` (${entry.truncation_reasons.join(", ")})` : "");
     }
   } else {
     title += `  reason=${entry.reason}`;
+    if (entry.reason === "scan_budget") title += "  Retry separately with read and path.";
   }
   const lines = [title];
   if ("ranges" in entry) {
@@ -101,6 +94,7 @@ function renderEntry(entry: BatchEntry, redactPaths?: (text: string) => string) 
   const result = textResult(text, display);
   const body = result.content[0].text as string;
   const item = result.structuredContent as BatchEntry;
+  // Both representations travel in the tool result. Include JSON escaping and separators.
   const cost = Buffer.byteLength(JSON.stringify(body)) + Buffer.byteLength(JSON.stringify(item)) + 6;
   return { body, item, cost };
 }
@@ -115,6 +109,8 @@ function unavailableRange(requested: LineRange, status: "skipped" | "error", rea
   return { requested, actual: null, status, reason };
 }
 
+// Path masking can expand the name itself beyond its wire share. Retain the
+// original request position without returning an unsafe or truncated path.
 function metadataOverflow(index: number, entry: BatchEntry) {
   const status = entry.status === "error" ? "error" : "skipped";
   return renderEntry({
@@ -126,6 +122,8 @@ function metadataOverflow(index: number, entry: BatchEntry) {
   });
 }
 
+// Common registration adds tags and applies the final output path mask.
+// Enforce the bound on exactly the JSON result that MCP will serialize.
 export function boundTaggedBatchRead(result: any): void {
   if (Buffer.byteLength(JSON.stringify(result)) <= MAX_RESULT_BYTES) return;
   const files: BatchEntry[] = result.structuredContent.files;
@@ -152,7 +150,7 @@ function lineRetry(
 ): Retry {
   const clipped = view.clipped_line;
   if (!clipped) return {};
-  const required = (clipped.preview_bytes ?? clipped.source_bytes) + String(clipped.line).length + 3;
+  const required = (clipped.preview_bytes ?? clipped.source_bytes) + String(clipped.line).length + 3; // "N | " prefix.
   if (required > config.maxReadBytes) return { retry_unavailable: "line_exceeds_read_limit" };
   return {
     retry_read: {
@@ -173,7 +171,7 @@ async function prepareMultiRangeEntry(
     if (requested.start_line > snapshot.metadata.totalLines) {
       return unavailableRange(requested, "error", "start_after_eof");
     }
-    return snapshot.prepareRange({ mode: file.mode, startLine: requested.start_line, endLine: requested.end_line });
+    return snapshot.prepareRange({ mode: file.mode === "outline" ? "outline" : "lines", startLine: requested.start_line, endLine: requested.end_line });
   });
   let beforeWireFit: number[] = [];
   return (budget: number, wireClipped = false) => {
@@ -213,6 +211,7 @@ export async function readBatchToolResult(
   const scan = { remaining: MAX_SCAN_BYTES };
   const bodyBudget = Math.min(maxBytes ?? DEFAULT_PREVIEW_BYTES, config.maxReadBytes);
   let returnedBytes = 0;
+  // Covers the summary, counters, workspace ID and normal registration tags.
   let envelopeLeft = MAX_RESULT_BYTES - 1024;
   for (const [index, file] of files.entries()) {
     const left = files.length - index;
@@ -224,9 +223,8 @@ export async function readBatchToolResult(
       if (file.ranges) {
         fit = await prepareMultiRangeEntry(config, guard, workspace, file, file.ranges, scan, redactPaths);
       } else {
-        const preview = await prepareTextPreview(config, guard, workspace, file.path, {
-          mode: file.mode, startLine: file.start_line, endLine: file.end_line, redactPaths
-        }, scan);
+        const snapshot = await prepareTextPreviewSnapshot(config, guard, workspace, file.path, { redactPaths }, scan);
+        const preview = prepareReadView(snapshot, file);
         fit = (bytes: number, wireClipped = false) => {
           const view = preview(bytes);
           if (!view.returned_bytes) view.startLine = view.endLine = null;
@@ -239,6 +237,7 @@ export async function readBatchToolResult(
       }
       rendered = fit(share);
       if (rendered.cost > wireShare) {
+        // Re-render the same guarded snapshot. Never rescan source or clip a digest/header.
         let low = 0, high = rendered.item.status === "ok" ? rendered.item.returned_bytes : share;
         rendered = fit(0, true);
         while (low <= high) {
@@ -251,7 +250,7 @@ export async function readBatchToolResult(
     } catch (error) {
       const skipped = error instanceof BatchScanBudgetExceeded;
       const status = skipped ? "skipped" : "error";
-      const reason = skipped ? "scan_budget" : "unavailable";
+      const reason = skipped ? "scan_budget" : error instanceof FileScanLimitExceeded ? "file_too_large" : "unavailable";
       rendered = renderEntry({
         path: file.path, status, reason,
         ...(file.ranges && { ranges: file.ranges.map(range => unavailableRange(range, status, reason)) })

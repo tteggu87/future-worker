@@ -4,7 +4,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import metadata from "../package.json" with { type: "json" };
 import { DEFAULT_ANALYSIS_LIMITS } from "./analysis/types.js";
-import { DEFAULT_BLOCKED_GLOBS, MAX_BASH_TIMEOUT_MS, type BashMode, type CheckpointConfig, type WorkspaceConfig } from "./config.js";
+import { readScanLimit, DEFAULT_BLOCKED_GLOBS, MAX_BASH_TIMEOUT_MS, type BashMode, type CheckpointConfig, type WorkspaceConfig } from "./config.js";
 import { createWorkspaceCheckpoints } from "./extensions/checkpoint.js";
 import type { GeminiCodexDebate } from "./extensions/geminiCodexDebate.js";
 import type { GeminiCodexTasks } from "./extensions/geminiCodexTasks.js";
@@ -124,6 +124,7 @@ export function createFutureWorkerServer(options: ServerOptions): McpServer {
     maxBashTimeoutMs: Math.min(options.maxBashTimeoutMs ?? MAX_BASH_TIMEOUT_MS, MAX_BASH_TIMEOUT_MS),
     maxOutputBytes: 64_000,
     maxReadBytes: 64_000,
+    maxReadScanBytes: readScanLimit(),
     maxWriteBytes: 1_000_000,
     maxSearchResults: 200,
     analysisEnabled: options.analysisEnabled ?? true,
@@ -140,7 +141,7 @@ export function createFutureWorkerServer(options: ServerOptions): McpServer {
   const server = new McpServer({ name: "Future Worker", version: metadata.version }, {
     instructions: [
       "Use list_workspaces to find available workspace IDs and permissions. Use open_workspace, tree, search, inspect_workspace, and git to explore.",
-      "Use read with path for one file or files for batch reads and outlines. For edits, pass the full-file SHA-256 from read to edit, write, or apply_patch.",
+      "Use read with path or files. Large previews sample head, middle and tail. Focus with around_line, ranges or mode (lines, outline, overview, head, middle, tail). For edits, pass the full-file SHA-256 from read to edit, write, or apply_patch.",
       "If checkpoint tools are available, use checkpoint_list and checkpoint_restore (dry_run first) to roll back protected writes.",
       "If run_visual_qa is available, use it to publish screenshots to Google Drive and get_latest_visual_qa for the latest run. Use view_image to inspect workspace images."
     ].join(" ")

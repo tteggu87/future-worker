@@ -16,6 +16,11 @@ export const MIN_HTTP_TOKEN_BYTES = 24;
 export const MAX_BASH_TIMEOUT_MS = 120_000;
 export const GEMINI_MAX_BASH_TIMEOUT_MS = 120_000;
 
+export function readScanLimit(): number {
+  const value = Number(process.env.FUTURE_WORKER_MAX_READ_SCAN_BYTES);
+  return Number.isFinite(value) ? Math.max(4_000, Math.min(32 * 1024 * 1024, Math.floor(value))) : 8 * 1024 * 1024;
+}
+
 export interface CheckpointConfig {
   root: string;
   directory: string;
@@ -63,6 +68,7 @@ export interface WorkspaceConfig {
   maxBashTimeoutMs: number;
   maxOutputBytes: number;
   maxReadBytes: number;
+  maxReadScanBytes?: number;
   maxWriteBytes: number;
   maxSearchResults?: number;
   analysisEnabled?: boolean;

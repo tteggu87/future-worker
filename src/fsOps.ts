@@ -1,10 +1,11 @@
+import { largeFileDiff } from "./largeDiff.js";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { FILE_HEADERS_ONLY, formatPatch, structuredPatch } from "diff";
 import { minimatch } from "minimatch";
-import type { WorkspaceConfig } from "./config.js";
+import { readScanLimit, type WorkspaceConfig } from "./config.js";
 import { compareExplorationEntries, isExplorationNoise, isLowPriorityDirectory } from "./exploreIgnore.js";
 import {
   inspectFile, readFileImage, sameFileVersion, verifyFilePostimage,
@@ -195,8 +196,14 @@ async function writeText(guard: PathGuard, workspace: Workspace, relPath: string
   return verifyFilePostimage(verifyPath().absPath, relPath, buffer, staged);
 }
 
-async function readWritableText(config: WorkspaceConfig, guard: PathGuard, absPath: string, relPath: string) {
-  const image = await readFileImage(absPath, Math.max(config.maxWriteBytes, config.maxReadBytes), relPath, false);
+// The source may exceed the request budget. Full writes retain their own limit.
+export function partialEditLimit(config: WorkspaceConfig): number {
+  return Math.max(config.maxWriteBytes, config.maxReadScanBytes ?? readScanLimit());
+}
+
+async function readWritableText(config: WorkspaceConfig, guard: PathGuard, absPath: string, relPath: string,
+                                limit = Math.max(config.maxWriteBytes, config.maxReadBytes)) {
+  const image = await readFileImage(absPath, limit, relPath, false);
   if (image) {
     guard.assertSingleLinkFile(image.stat);
     if (image.data.includes(0)) throw new WorkspaceError("Refusing to read binary file.");
@@ -233,6 +240,9 @@ export function makeUnifiedDiff(oldText: string, newText: string, relPath: strin
     return { diff: `No changes in ${relPath}.`, additions: 0, deletions: 0, changed: false };
   }
 
+  if (Buffer.byteLength(oldText) > 1_000_000 || Buffer.byteLength(newText) > 1_000_000) {
+    return largeFileDiff(oldText, newText, relPath, maxChars);
+  }
   const patch = structuredPatch(`a/${relPath}`, `b/${relPath}`, oldText, newText, undefined, undefined,
     { context: 3, timeout: 100, maxEditLength: 4096 });
   if (!patch) {
@@ -488,53 +498,32 @@ export async function editTextFile(
   newText: string,
   options: {
     replaceAll?: boolean; expectedReplacements?: number; expectedSha256?: string; journal?: FileMutationJournal;
-    edits?: readonly TextEdit[];
+    startLine?: number; endLine?: number; edits?: readonly TextEdit[];
   } = {}
 ): Promise<{ path: string; replacements: number; bytes: number; sha256: string; diff: DiffResult; checkpointId?: string }> {
-  if (options.edits !== undefined) {
-    if (oldText || newText || options.replaceAll || options.expectedReplacements !== undefined) {
-      throw new WorkspaceError("Use edits or old_text and new_text, not both.");
-    }
-    validateTextEdits(options.edits, config.maxWriteBytes);
-  } else if (!oldText) {
-    throw new WorkspaceError("old_text must not be empty.");
+  if (options.edits !== undefined && (oldText || newText || options.replaceAll ||
+      options.expectedReplacements !== undefined || options.startLine !== undefined || options.endLine !== undefined)) {
+    throw new WorkspaceError("Use edits or old_text and new_text, not both.");
   }
+  const edits = options.edits ?? [{
+    old_text: oldText, new_text: newText, replace_all: options.replaceAll,
+    expected_replacements: options.expectedReplacements, start_line: options.startLine, end_line: options.endLine
+  }];
+  validateTextEdits(edits, config.maxWriteBytes);
+  const limit = partialEditLimit(config);
   const resolved = guard.resolve(workspace, filePath, { forWrite: true });
   return withFileWriteLocks([resolved.absPath], async () => {
     guard.resolve(workspace, resolved.relPath, { forWrite: true });
-    const original = await readWritableText(config, guard, resolved.absPath, resolved.relPath);
+    const original = await readWritableText(config, guard, resolved.absPath, resolved.relPath, limit);
     if (!original) throw new WorkspaceError(`File does not exist: ${resolved.relPath}.`);
     const before = original.data.toString("utf8");
+    if (!Buffer.from(before).equals(original.data)) throw new WorkspaceError("Edits require valid UTF-8 text.");
     assertExpectedSha(options.expectedSha256, before, resolved.relPath);
 
-    let replacements: number;
-    let after: string;
-    if (options.edits) {
-      if (before.includes("\0") || !Buffer.from(before).equals(original.data)) {
-        throw new WorkspaceError("Edits support UTF-8 text without NUL characters.");
-      }
-      const edited = applyTextEdits(before, options.edits, resolved.relPath, config.maxWriteBytes);
-      after = edited.text;
-      replacements = edited.replacements;
-    } else {
-      const occurrences = before.split(oldText).length - 1;
-      if (occurrences === 0) {
-        throw new WorkspaceError(`old_text was not found in ${resolved.relPath}. Read the file and retry with an exact snippet.`);
-      }
-      if (!options.replaceAll && occurrences !== 1) {
-        throw new WorkspaceError(`old_text matched ${occurrences} times. Provide a more specific old_text or set replace_all=true.`);
-      }
-      after = options.replaceAll ? before.split(oldText).join(newText) : before.replace(oldText, newText);
-      replacements = occurrences;
-      if (typeof options.expectedReplacements === "number" && replacements !== options.expectedReplacements) {
-        throw new WorkspaceError(`Expected ${options.expectedReplacements} replacements but would perform ${replacements}.`);
-      }
-    }
-
-    const afterBytes = Buffer.byteLength(after, "utf8");
-    if (afterBytes > config.maxWriteBytes) {
-      throw new WorkspaceError(`Edited file would be too large (${afterBytes} bytes). Limit: ${config.maxWriteBytes} bytes.`);
-    }
+    const { text: after, replacements } = applyTextEdits(before, edits, resolved.relPath,
+      Math.min(limit, original.data.length + config.maxWriteBytes),
+      !options.edits && options.startLine === undefined && options.endLine === undefined);
+    const afterBytes = Buffer.byteLength(after);
     if (hasSecretValue(after)) {
       throw new WorkspaceError("Secret-looking content is blocked from edit. Use placeholders such as [REDACTED_SECRET] in handoff files.");
     }

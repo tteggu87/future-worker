@@ -12,8 +12,11 @@ import {
 import { copyNativeFile, macFileAcl, macFileMetadata, macRestorableMetadata, makePrivateStage, publishFileChanges, type FileChange } from "../filePublish.js";
 import { withFileWriteLocks, type FileMutation, type FileMutationJournal, type FileMutationLimit, type FileMutationTool, type VerifyMacWriteOpen } from "../fsOps.js";
 
-const MAX_FILE_BYTES = 5 * 1024 * 1024;
+const STANDARD_FILE_BYTES = 5 * 1024 * 1024;
+// Retained large edits must still be restorable if the operator lowers the scan limit.
+const MAX_FILE_BYTES = 32 * 1024 * 1024;
 const MAX_STORE_BYTES = 50 * 1024 * 1024;
+const MAX_RESTORE_STORE_BYTES = 66 * 1024 * 1024;
 const MAX_RECORDS = 30;
 const MAX_METADATA_BYTES = 512 * 1024;
 export const MAX_CHECKPOINT_PATHS = 128;
@@ -254,8 +257,8 @@ export class CheckpointStore implements FileMutationJournal {
     return entry.absPath;
   }
 
-  private async captureFile(target: string, relative: string): Promise<CapturedFile> {
-    const image = await readFileImage(target, MAX_FILE_BYTES, relative);
+  private async captureFile(target: string, relative: string, maximum = MAX_FILE_BYTES): Promise<CapturedFile> {
+    const image = await readFileImage(target, maximum, relative);
     if (!image) return { state: { exists: false } };
     if ((image.stat.mode & 0o7000) !== 0) throw new CodexProError("Checkpoint file mode is unsupported.");
     const metadata = await fileMetadata(target, image.stat);
@@ -266,8 +269,8 @@ export class CheckpointStore implements FileMutationJournal {
       mode: image.stat.mode & 0o777, metadata }, image };
   }
 
-  private async capture(workspace: Workspace, relative: string): Promise<CapturedFile> {
-    return this.captureFile(await this.target(workspace, relative), relative);
+  private async capture(workspace: Workspace, relative: string, maximum = MAX_FILE_BYTES): Promise<CapturedFile> {
+    return this.captureFile(await this.target(workspace, relative), relative, maximum);
   }
 
   private async pathsVisible(workspace: Workspace, record: Manifest): Promise<boolean> {
@@ -391,7 +394,11 @@ export class CheckpointStore implements FileMutationJournal {
     if (paths.length > MAX_CHECKPOINT_PATHS || paths.some((relative) => this.isContext(relative))) {
       throw new CodexProError("A protected write must target at most 128 source files and cannot mix context files.");
     }
-    if ((limit.afterBytes ?? 0) > MAX_FILE_BYTES) throw new CodexProError("Checkpoint limit is 5 MiB per file.");
+    const fileLimit = tool === "restore_backup" ? MAX_FILE_BYTES :
+      tool === "edit" || tool === "apply_patch"
+        ? Math.min(MAX_FILE_BYTES, Math.max(STANDARD_FILE_BYTES, this.config.maxReadScanBytes ?? 8 * 1024 * 1024))
+        : STANDARD_FILE_BYTES;
+    if ((limit.afterBytes ?? 0) > fileLimit) throw new CodexProError(`Checkpoint limit is ${fileLimit} bytes per file.`);
     const selected = [...paths];
     if (new Set(selected.map(pathKey)).size !== paths.length) throw new CodexProError("Checkpoint targets must be unique.");
     await this.prepareDirectories();
@@ -401,20 +408,27 @@ export class CheckpointStore implements FileMutationJournal {
     await withFileWriteLocks([this.directory], async () => {
       let bytes = 0;
       for (const relative of selected) {
-        const captured = await this.capture(workspace, relative);
+        const captured = await this.capture(workspace, relative, fileLimit);
         const beforeBytes = captured.state.exists ? captured.state.bytes : 0;
-        if (beforeBytes + (limit.growthBytes ?? 0) > MAX_FILE_BYTES) {
-          throw new CodexProError("A protected patch could exceed the 5 MiB file limit.");
+        if (beforeBytes + (limit.growthBytes ?? 0) > fileLimit) {
+          throw new CodexProError(`A protected patch could exceed the ${fileLimit}-byte file limit.`);
         }
         bytes += stateBytes(captured.state);
         if (bytes > MAX_STORE_BYTES) throw new CodexProError("Checkpoint exceeds the workspace storage limit.");
         beforeImages.push(captured);
       }
       const records = await this.records();
+      // Restoration pins the original backup while saving its inverse. Permit only
+      // that pair to exceed normal retention, with room for copied macOS metadata.
+      const pinnedBytes = tool === "restore_backup" ? records.reduce((sum, record) =>
+        sum + (pinned.has(this.checkpointDirectory(record)) ? totalBytes(record) : 0), 0) : 0;
+      const storeLimit = tool === "restore_backup"
+        ? Math.min(MAX_RESTORE_STORE_BYTES, Math.max(MAX_STORE_BYTES, pinnedBytes + bytes + MAX_METADATA_BYTES))
+        : MAX_STORE_BYTES;
       let usedBytes = records.reduce((total, record) => total + totalBytes(record), 0);
       let usedRecords = records.length;
       for (const record of records) {
-        if (usedRecords < MAX_RECORDS && usedBytes + bytes <= MAX_STORE_BYTES) break;
+        if (usedRecords < MAX_RECORDS && usedBytes + bytes <= storeLimit) break;
         const candidate = this.checkpointDirectory(record);
         if (!record.files[0]?.after || active.has(candidate) || pinned.has(candidate)) continue;
         await fsp.rm(candidate, { recursive: true });
@@ -422,7 +436,7 @@ export class CheckpointStore implements FileMutationJournal {
         usedRecords--;
         usedBytes -= totalBytes(record);
       }
-      if (usedRecords >= MAX_RECORDS || usedBytes + bytes > MAX_STORE_BYTES) {
+      if (usedRecords >= MAX_RECORDS || usedBytes + bytes > storeLimit) {
         throw new CodexProError("Checkpoint storage is full. Unresolved and active records are retained.");
       }
       const stage = path.join(this.directory, `.stage-${process.pid}-${randomId()}`);
@@ -452,7 +466,7 @@ export class CheckpointStore implements FileMutationJournal {
           step = `back up ${selected[index]}`;
           manifest.files[index]!.provenanceCopy = await this.backup(stage, index, workspace, selected[index], image);
         }
-        if (usedBytes + totalBytes(manifest) > MAX_STORE_BYTES) {
+        if (usedBytes + totalBytes(manifest) > storeLimit) {
           throw new CodexProError("Checkpoint copy exceeds the remaining workspace storage limit.");
         }
         step = "save manifest";

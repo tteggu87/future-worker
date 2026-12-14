@@ -84,15 +84,42 @@ export async function withGuardedRipgrep<T>(roots: readonly string[], query: str
   }
 }
 
-type Match = { snapshot: string; line: number; text: string };
+// Request positions, not whole lines. A single minified line can be larger
+// than the entire output budget. Retrieve excerpts from guarded source below.
+export const positionArgs = [
+  "--no-config", "--with-filename", "--null", "--line-number", "--column",
+  "--max-columns=1", "--no-heading", "--color=never", "--stats"
+];
+export type SearchPosition = { snapshot: string; line: number; column: number };
 type Limit = "matches" | "output" | "time";
-type Result = { matches: Match[]; limit?: Limit; scannedFiles: number | null; scannedBytes: number | null };
+type Result = { matches: SearchPosition[]; limit?: Limit; scannedFiles: number | null; scannedBytes: number | null };
+
+export function parsePositions(output: string, limit?: Limit): Result {
+  const matches: SearchPosition[] = [];
+  let start = 0;
+  while (start < output.length) {
+    // The NUL terminates the file name even when it contains a newline or colon.
+    const nul = output.indexOf("\0", start);
+    if (nul < 0) break;
+    const end = output.indexOf("\n", nul + 1);
+    if (end < 0) break;
+    const fields = /^(\d+):(\d+):/.exec(output.slice(nul + 1, end));
+    if (!fields) throw new CodexProError("Ripgrep returned invalid search coordinates.");
+    matches.push({ snapshot: output.slice(start, nul).replace(/^\.[\\/]/, ""), line: Number(fields[1]), column: Number(fields[2]) });
+    start = end + 1;
+  }
+  const stats = limit ? "" : output.slice(start);
+  const files = /^(\d+) files searched\r?$/m.exec(stats);
+  const bytes = /^(\d+) bytes searched\r?$/m.exec(stats);
+  if (!limit && (!files || !bytes)) throw new CodexProError("Ripgrep returned an incomplete search response.");
+  return { matches, limit, scannedFiles: files ? Number(files[1]) : null, scannedBytes: bytes ? Number(bytes[1]) : null };
+}
 
 export function searchGuardedRipgrep(runner: GuardedRipgrep, pattern: string, maxResults: number, maxOutputBytes: number): Promise<Result> {
   if (runner.signal.aborted) return Promise.resolve({ matches: [], limit: "time", scannedFiles: 0, scannedBytes: 0 });
   const args = [
-    "--no-config", "--engine=default", "--no-follow", "--no-ignore", "--sort=path", "--crlf", "--encoding=none",
-    "--regex-size-limit=1M", "--dfa-size-limit=2M", "--json", "-e", pattern, "--", "."
+    ...positionArgs, "--engine=default", "--no-follow", "--no-ignore", "--sort=path", "--crlf", "--encoding=none",
+    "--regex-size-limit=1M", "--dfa-size-limit=2M", "-e", pattern, "--", "."
   ];
   return new Promise((resolve, reject) => {
     const child = spawn(runner.executable, args, {
@@ -101,65 +128,37 @@ export function searchGuardedRipgrep(runner: GuardedRipgrep, pattern: string, ma
       stdio: ["ignore", "pipe", "ignore"],
       windowsHide: true
     });
-    const matches: Match[] = [];
-    let limit: Limit | undefined;
-    let malformed = false;
+    const chunks: Buffer[] = [];
     let bytes = 0;
-    let scannedFiles: number | null = null;
-    let scannedBytes: number | null = null;
-    let remainder: Buffer = Buffer.alloc(0);
+    let limit: Limit | undefined;
     const stop = (reason: Limit) => {
+      if (limit) return;
       limit = reason;
       child.kill("SIGKILL");
     };
-    const abort = () => { if (!limit && !malformed) stop("time"); };
+    const abort = () => stop("time");
     runner.signal.addEventListener("abort", abort, { once: true });
     if (runner.signal.aborted) abort();
     child.stdout.on("data", (chunk: Buffer) => {
-      if (limit || malformed) return;
+      if (limit) return;
       const available = maxOutputBytes - bytes;
-      const input = Buffer.concat([remainder, chunk.subarray(0, available)]);
-      bytes += Math.min(available, chunk.length);
-      let start = 0;
-      try {
-        for (let end = input.indexOf(10, start); end >= 0; end = input.indexOf(10, start)) {
-          const row = JSON.parse(input.toString("utf8", start, end));
-          start = end + 1;
-          if (row.type === "summary") {
-            const stats = row.data?.stats;
-            if (Number.isSafeInteger(stats?.searches)) scannedFiles = stats.searches;
-            if (Number.isSafeInteger(stats?.bytes_searched)) scannedBytes = stats.bytes_searched;
-            continue;
-          }
-          if (row.type !== "match") continue;
-          const filename = row.data?.path?.text;
-          const line = row.data?.line_number;
-          const contents = row.data?.lines;
-          if (typeof filename !== "string" || !Number.isSafeInteger(line) || line < 1) throw new Error();
-          const text = typeof contents?.text === "string" ? contents.text :
-            typeof contents?.bytes === "string" ? Buffer.from(contents.bytes, "base64").toString("utf8") : undefined;
-          if (text === undefined) throw new Error();
-          if (matches.length >= maxResults) {
-            stop("matches");
-            return;
-          }
-          matches.push({ snapshot: filename.replace(/^\.[\\/]/, ""), line, text: text.replace(/\r?\n$/, "") });
-        }
-      } catch {
-        malformed = true;
-        child.kill("SIGKILL");
-        return;
-      }
-      remainder = input.subarray(start);
+      chunks.push(chunk.subarray(0, available));
+      bytes += chunk.length;
       if (chunk.length > available) stop("output");
     });
     child.once("error", () => reject(new CodexProError("Could not start ripgrep. Use regex=false for literal search.")));
     child.once("close", code => {
       runner.signal.removeEventListener("abort", abort);
-      if (malformed || (!limit && remainder.length)) {
-        reject(new CodexProError("Ripgrep returned an invalid search response."));
-      } else if (limit || code === 0 || code === 1) {
-        resolve({ matches, limit, scannedFiles, scannedBytes });
+      if (limit || code === 0 || code === 1) {
+        try {
+          const result = parsePositions(Buffer.concat(chunks).toString("utf8"), limit);
+          if (result.matches.length > maxResults) {
+            result.matches.length = maxResults;
+            result.limit = "matches";
+            result.scannedBytes = result.scannedFiles = null;
+          }
+          resolve(result);
+        } catch (error) { reject(error); }
       } else {
         reject(new CodexProError("Ripgrep could not complete the search with its default regex engine. Check the pattern syntax and complexity, or use regex=false."));
       }

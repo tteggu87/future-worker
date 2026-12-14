@@ -6,7 +6,7 @@ import path from "node:path";
 import { checkpointConfigurations, effectiveGeminiFileTools, type CodexProConfig } from "../config.js";
 import { fileDigest, readFileImage, type FileImage } from "../fileImages.js";
 import { publishFileChanges } from "../filePublish.js";
-import { makeUnifiedDiff, recordFileMutation, withFileWriteLocks, type FileMutationJournal } from "../fsOps.js";
+import { makeUnifiedDiff, partialEditLimit, recordFileMutation, withFileWriteLocks, type FileMutationJournal } from "../fsOps.js";
 import { gitExecutable } from "../gitOps.js";
 import { CodexProError, isSubpath, type PathGuard, type Workspace } from "../guard.js";
 import { hasSecretValue, redactSensitiveText } from "../redact.js";
@@ -278,6 +278,8 @@ async function applyVerifiedTextPatch(
   review?: ReviewOptions
 ) {
   const createParents = expected === undefined;
+  const fileLimit = review ? config.maxWriteBytes : partialEditLimit(config);
+  const totalLimit = review ? MAX_BYTES : Math.max(MAX_BYTES, fileLimit);
   if (!patch.trim() || Buffer.byteLength(patch) > Math.min(config.maxWriteBytes, MAX_BYTES) ||
       Buffer.from(patch).toString("utf8") !== patch || patch.includes("\0") || hasSecretValue(patch) ||
       /^(?:(?:rename|copy) (?:from|to) |(?:old|new) mode |GIT binary patch|Binary files |(?:new|deleted) file mode (?!100(?:644|755)\r?$)|index [0-9a-f]+\.\.[0-9a-f]+ (?!100(?:644|755)\r?$))/m.test(patch)) {
@@ -311,7 +313,7 @@ async function applyVerifiedTextPatch(
       for (const [index, relative] of paths.entries()) {
         const filename = await guardedPath(guard, workspace, relative, createParents);
         if (review && filename !== absolute[index]) throw new CodexProError("A patch target changed before acquiring its lock.");
-        const before = await readImage(filename, Math.min(MAX_BYTES - beforeBytes, createParents ? MAX_BYTES : config.maxWriteBytes), relative, !review);
+        const before = await readImage(filename, Math.min(totalLimit - beforeBytes, fileLimit), relative, !review);
         const digest = before ? createHash("sha256").update(before.data).digest("hex") : null;
         if (expected && expected[relative] !== digest) {
           if (review) { conflicts.push(relative); continue; }
@@ -334,7 +336,7 @@ async function applyVerifiedTextPatch(
       let afterBytes = 0;
       for (const change of changes) {
         const after = await readImage(path.join(stage, change.relative),
-          Math.min(MAX_BYTES - afterBytes, createParents ? MAX_BYTES : config.maxWriteBytes), change.relative);
+          Math.min(totalLimit - afterBytes, change.before ? fileLimit : config.maxWriteBytes), change.relative);
         if (review && !after) throw new CodexProError("VM review diffs must preserve their existing files.");
         if (after && hasSecretValue(decode(after.data))) {
           throw new CodexProError("Secret-looking patched content is blocked.");
@@ -384,8 +386,9 @@ export async function applyGeminiEdits(
     return await withFileWriteLocks(absolute, async () => {
       const changes: Change[] = [];
       const identities = new Set<string>();
-      let beforeRemaining = MAX_BYTES;
-      let afterRemaining = MAX_BYTES;
+      const fileLimit = partialEditLimit(config);
+      let beforeRemaining = Math.max(MAX_BYTES, fileLimit);
+      let afterRemaining = beforeRemaining;
       let additions = 0;
       let deletions = 0;
       let diff = "";
@@ -395,7 +398,7 @@ export async function applyGeminiEdits(
         const { path: relative, expected_sha256: expectedSha, edits } = target;
         const filename = await guardedPath(guard, workspace, relative);
         if (filename !== absolute[index]) throw new CodexProError("A patch target changed before acquiring its lock.");
-        const before = await readImage(filename, Math.min(beforeRemaining, config.maxWriteBytes), relative);
+        const before = await readImage(filename, Math.min(beforeRemaining, fileLimit), relative);
         if (!before || createHash("sha256").update(before.data).digest("hex") !== expectedSha) {
           throw new CodexProError(`Patch precondition failed for ${relative}. Read the existing file again.`);
         }
@@ -405,7 +408,7 @@ export async function applyGeminiEdits(
         beforeRemaining -= before.data.length;
 
         const original = decode(before.data);
-        const { text } = applyTextEdits(original, edits, relative, Math.min(afterRemaining, config.maxWriteBytes));
+        const { text } = applyTextEdits(original, edits, relative, Math.min(afterRemaining, fileLimit, before.data.length + config.maxWriteBytes));
         if (hasSecretValue(text)) throw new CodexProError("Secret-looking patched content is blocked.");
         const after = { data: Buffer.from(text), stat: before.stat };
         afterRemaining -= after.data.length;
