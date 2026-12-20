@@ -4,9 +4,10 @@ import { connect, type Socket } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import type { Browser } from "playwright";
 import { WorkspaceError, isSubpath } from "../guard.js";
 import { beginVisualBrowserReceipt, launchVisualCommand, visualCleanupError, visualGroupOwnsPort, visualProcessEnvironment, type VisualProcess } from "./process.js";
-import { VISUAL_QUALITY, type BuiltinWebPreset, type VisualShotMetadata } from "./types.js";
+import { MAX_VISUAL_DIMENSION, MAX_VISUAL_PIXELS, VISUAL_QUALITY, type BuiltinWebPreset, type VisualShotMetadata } from "./types.js";
 
 const LOOPBACK = "127.0.0.1";
 const OPERATION_TIMEOUT_MS = 10_000;
@@ -258,23 +259,23 @@ async function startTarget({ config, cwd, signal, assertStaticPath, processState
   }
 }
 
-async function screenshot(browser: any, origin: string, route: BuiltinWebPreset["routes"][number],
+async function screenshot(browser: Browser, origin: string, route: BuiltinWebPreset["routes"][number],
   viewport: BuiltinWebPreset["viewports"][number]): Promise<{ image: Buffer; audit: NonNullable<VisualShotMetadata["audit"]> }> {
   const { width, height } = viewport;
   const context = await browser.newContext({
     viewport: { width, height }, deviceScaleFactor: 1, serviceWorkers: "block", acceptDownloads: false
   });
   try {
-    await context.route("**/*", (entry: any) => new URL(entry.request().url()).origin === origin
+    await context.route("**/*", (entry) => new URL(entry.request().url()).origin === origin
       ? entry.continue() : entry.abort("blockedbyclient"));
     const websocketOrigin = origin.replace(/^http:/, "ws:");
-    await context.routeWebSocket("**/*", (socket: any) => {
+    await context.routeWebSocket("**/*", (socket) => {
       if (new URL(socket.url()).origin === websocketOrigin) socket.connectToServer();
       else return socket.close();
     });
     let consoleErrors = 0;
     let pageErrors = 0;
-    context.on("console", (message: any) => { if (message.type() === "error") consoleErrors++; });
+    context.on("console", (message) => { if (message.type() === "error") consoleErrors++; });
     context.on("weberror", () => { pageErrors++; });
     const page = await context.newPage();
     page.setDefaultTimeout(OPERATION_TIMEOUT_MS);
@@ -292,8 +293,18 @@ async function screenshot(browser: any, origin: string, route: BuiltinWebPreset[
       return Math.max(doc.documentElement.scrollWidth, doc.body?.scrollWidth ?? 0) > doc.documentElement.clientWidth;
     });
     const session = await context.newCDPSession(page);
+    let clip;
+    if (route.fullPage) {
+      const { cssContentSize } = await session.send("Page.getLayoutMetrics");
+      const fullHeight = Math.max(height, Math.ceil(cssContentSize.height));
+      if (fullHeight > MAX_VISUAL_DIMENSION || width * fullHeight > MAX_VISUAL_PIXELS) {
+        throw new WorkspaceError(`Full-page Visual QA shot for route "${route.id}" exceeds the supported dimensions.`);
+      }
+      clip = { x: 0, y: 0, width, height: fullHeight, scale: 1 };
+    }
     const { data } = await session.send("Page.captureScreenshot", {
-      format: "webp", quality: VISUAL_QUALITY, captureBeyondViewport: false, fromSurface: true
+      format: "webp", quality: VISUAL_QUALITY, captureBeyondViewport: Boolean(route.fullPage), fromSurface: true,
+      ...(clip && { clip })
     });
     return { image: Buffer.from(data, "base64"), audit: { consoleErrors, pageErrors, overflowX } };
   } finally {
@@ -366,7 +377,8 @@ export async function captureBuiltinWeb({ preset, cwd, directory, shots, routeId
               await target.checkOwnership?.();
               const { image, audit } = await screenshot(browser, origin, route, viewport);
               await fs.writeFile(path.join(directory, `${id}.webp`), image, { flag: "wx", mode: 0o600 });
-              metadata[id] = { viewport: { ...viewport, deviceScaleFactor: 1 }, routeId: route.id, audit };
+              metadata[id] = { viewport: { ...viewport, deviceScaleFactor: 1 }, routeId: route.id,
+                fullPage: Boolean(route.fullPage), audit };
             }
           }
           return { metadata };

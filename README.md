@@ -42,7 +42,7 @@
 | **정밀 읽기 & 원자적 편집** | 배치·`outline` 모드 `read`, SHA-256 사전 검증 기반 `write` / `edit` / 다중 파일 `apply_patch`, 민감 정보 자동 마스킹 |
 | **안전한 롤백 & Git** | 보호된 쓰기 이력 조회 및 드라이런 복구 `checkpoint_list` / `checkpoint_restore`, 통합 `git`(`status`/`diff`/`log`/`impact`), 워크스페이스 스킬 `load_skill` |
 | **단계별 Bash 실행** | 허용된 빌드·테스트·린트·타입체크 명령만 실행하는 **Safe Bash**(`--bash-safe`, 배치 실행 지원)와 일반 셸 **Full Bash**(`--bash-full`) |
-| **Visual QA & Google Drive** | `run_visual_qa` / `get_latest_visual_qa` / 작업 큐(`list_workspace_jobs`, `get_workspace_job`, `cancel_workspace_job`), Playwright `builtin-web`·`command` 어댑터, WebP 정규화 및 `diffRatio`, 콘솔·오버플로 `runtimeAudit`, 로컬 `view_image` / `inspect_image` |
+| **Visual QA & Google Drive** | `run_visual_qa` / `get_latest_visual_qa` / 작업 큐(`list_workspace_jobs`, `get_workspace_job`, `cancel_workspace_job`), Playwright `builtin-web`·`command` 어댑터, 콘솔·페이지 오류 및 가로 오버플로 검사, Drive의 전체 요약·변경 비교·개별 캡처 링크 |
 | **운영 & 선택형 확장** | Bearer 인증 `/healthz` + JSONL 진단 로그, 번들 스킬(`skills/visual-qa`, `skills/gemini-frontend-design`), 선택형 Codex Debate · Codex Tasks(+Git Publish) · 격리 VM 검증 |
 
 ---
@@ -111,16 +111,12 @@ cd future-worker
 
 Future Worker는 최소 권한 원칙을 따릅니다. 처음 연결할 때는 `1`로 시작하고 필요에 따라 단계를 높이세요.
 
-<p align="center">
-  <img src="assets/permission-model.webp" alt="Future Worker 4-Tier Permission & Safety Model" width="100%" />
-</p>
-
 | 단계 | 모드 | 허용되는 작업 | CLI 플래그 |
 | :---: | --- | --- | --- |
 | **`1`** | **읽기 전용** *(기본값)* | 다중 워크스페이스 조회, 트리·검색·`inspect_workspace`, 배치/아웃라인 `read`, `git` 읽기, `load_skill` | *(기본)* |
-| **`2`** | **편집 + 이미지** | `write` / `edit` / 다중 파일 `apply_patch`, 체크포인트 롤백, 로컬 이미지 검사(`view_image` / `inspect_image`) | `--write --images` |
-| **`4`** | **편집 + 이미지 + Safe Bash** | `2`의 모든 기능 + 허용 목록(빌드·테스트·린트·타입체크 등) 명령만 안전하게 실행 *(임의 셸 차단)* | `--write --images --bash-safe` |
-| **`3`** | **편집 + 이미지 + Full Bash** | `2`의 모든 기능 + 로컬 계정 권한으로 일반 셸 명령 및 스크립트 실행 | `--write --images --bash-full` |
+| **`2`** | **파일 편집** | `write` / `edit` / 다중 파일 `apply_patch`, 체크포인트 롤백 | `--write` |
+| **`4`** | **편집 + Safe Bash** | `2`의 모든 기능 + 허용 목록(빌드·테스트·린트·타입체크 등)의 명령 실행 | `--write --bash-safe` |
+| **`3`** | **편집 + Full Bash** | `2`의 모든 기능 + 로컬 계정 권한으로 일반 셸 명령 및 스크립트 실행 | `--write --bash-full` |
 
 ### Gemini 앱을 유지하고 프로젝트 변경하기
 
@@ -136,7 +132,7 @@ npm start -- serve --tailscale --state-dir "/private/operator-state" --write \
 
 이후에는 새 목록으로 평소처럼 실행하세요. Gemini에서 `list_workspaces`를 호출해 목록과 권한을 확인합니다. 변경 이후에는 폴더가 하나여도 반환된 `workspace_id`로 작업합니다. 제외한 프로젝트의 이전 ID로는 접근할 수 없습니다. 폴더와 원본 파일은 삭제되지 않습니다.
 
-공개 주소, 쓰기·Bash·이미지 권한, 체크포인트 경로 또는 확장 설정을 바꾸려면 새 `--state-dir`와 재등록이 필요합니다. 서로 다른 사용자에게 다른 목록을 제공하려면 별도 연결을 사용하세요.
+공개 주소, 쓰기·Bash 권한, 체크포인트 경로 또는 확장 설정을 바꾸려면 새 `--state-dir`와 재등록이 필요합니다(단, `--skills-dir`·`--skills-config`는 기존 인증을 유지한 채 추가·변경 가능). 서로 다른 사용자에게 다른 목록을 제공하려면 별도 연결을 사용하세요.
 
 ---
 
@@ -160,7 +156,6 @@ Gemini 웹에서는 작업 성격에 따라 **Chat 모드**와 **Task 모드**�
 | Git 변경 영향 분석 | `git` 도구로 `status`, `diff`, `impact`를 한 번에 확인하고 리스크를 짚어 줘. | Chat | `1+` |
 | 다중 파일 기능 구현 | 로그인 폼에 이메일 검증을 추가하고 관련 테스트까지 수정한 뒤 `npm test` 통과까지 확인해 줘. | **Task** | `4` 또는 `3` |
 | 안전한 롤백 | `checkpoint_list`로 방금 수정한 이력을 보고 `checkpoint_restore` 미리보기를 보여 줘. | Chat / Task | `2+` + `--checkpoint-dir` |
-| 로컬 스크린샷 검사 | `screenshots/home.webp`를 `view_image`로 열어 레이아웃 이상을 확인해 줘. | Chat | `2+` |
 | UI 수정 + Visual QA 루프 | 헤더 반응형 깨짐을 고치고 `run_visual_qa`로 Google Drive 캡처를 올려서 데스크톱·모바일 결과를 확인해 줘. | **Task** | Visual QA 설정 |
 
 ### 실전 사용 예시
@@ -202,42 +197,35 @@ list_workspaces로 연결된 두 프로젝트를 확인하고,
 
 ## Google Drive 화면 검사 (Visual QA)
 
-Future Worker는 두 가지 Visual QA 모드를 제공합니다.
+`--write --visual-qa`로 운영자가 승인한 프리셋을 실행하고, 결과를 Google Drive에 게시할 수 있습니다. 브라우저로 캡처하는 `builtin-web` 어댑터와 프로젝트 캡처 명령을 실행하는 `command` 어댑터를 지원합니다.
 
 <p align="center">
   <img src="assets/visual-qa-loop.webp" alt="Autonomous UI Fix & Visual QA Loop" width="100%" />
 </p>
 
-### A. 풀 Visual QA 엔진 (`--visual-qa-full`) — 권장
-`--write --visual-qa-full`로 시작하면 디스크 기반 지속성 작업 큐(`list_workspace_jobs`, `get_workspace_job`, `cancel_workspace_job`), Playwright `builtin-web` / `command` 어댑터, WebP 정규화 및 픽셀 `diffRatio` 비교, 콘솔·페이지 오류 및 가로 오버플로 `runtimeAudit`, Google Drive 자동 업로드 및 보관 정책까지 모두 사용할 수 있습니다.
+### 설정
 
-- `playwright`와 `sharp`는 `optionalDependencies`로 등록되어 있어 필요할 때 설치할 수 있으며, `sharp`가 없어도 WebP 헤더 검증과 해시 비교로 안전하게 동작합니다.
-
-### B. 스크립트 기반 레거시 Visual QA (`--visual-qa-config`)
-단일 프로젝트에서 기존 [화면 검사 예제](examples/visual-qa/) 스크립트를 그대로 연결하려면 아래 순서대로 설정하세요.
-
-1. 저장소에서 `npm ci && npm run build` 후 `npm start -- visual-qa-init`을 실행해 `visual-qa.json`과 `rclone.conf` 경로를 생성합니다.
-2. Google Drive에 `future-worker` 폴더를 만들고 URL의 `/folders/` 뒤 ID를 복사합니다.
-3. [rclone 1.67+](https://rclone.org/install/)로 `rclone config --config "/절대/경로/rclone.conf"`를 실행해 `gdrive` 원격을 연결합니다.
-4. `visual-qa.json`을 작성하고(macOS에서는 `chmod 600`), 새 `--state-dir`와 권한 `3`으로 실행합니다.
-
-```json
-{
-  "project": "example-app",
-  "preset": "browser",
-  "build_script": "build",
-  "capture_script": "check:visual",
-  "drive": {
-    "remote": "gdrive:future-worker",
-    "folder_id": "복사한_Drive_폴더_ID",
-    "config": "/절대/경로/rclone.conf"
-  }
-}
-```
+1. Future Worker 저장소에서 `npm ci && npm run build`를 실행합니다. `builtin-web`에 필요한 Chromium은 같은 위치에서 `npx playwright install chromium`으로 설치합니다.
+2. Google Drive에 `future-worker` 폴더를 만들고 URL의 `/folders/` 뒤 ID를 복사합니다. rclone 1.67 이상을 설치하고 `rclone config --config "/절대/경로/rclone.conf"`로 `gdrive` 원격을 설정합니다. 설정 파일은 워크스페이스 외부에 두고 macOS에서는 `chmod 600`으로 보호합니다. [rclone 설치 안내](https://rclone.org/install/)
+3. 아래 명령을 실행하면 `visual-qa-init`이 `~/.future-worker`에 Drive 바인딩과 데스크톱·모바일용 `builtin-web` 프리셋을 저장합니다. 출력에서 rclone, Playwright, Chromium, `sharp` 상태를 확인합니다.
 
 ```sh
-npm start -- setup --visual-qa-config "/절대/경로/visual-qa.json" --state-dir "/절대/경로/새-인증-폴더"
+npm start -- visual-qa-init --workspace "/절대/경로/프로젝트" \
+  --remote gdrive:future-worker --folder-id "DRIVE_FOLDER_ID" \
+  --rclone-config "/절대/경로/rclone.conf" --non-interactive
+
+npm start -- serve --workspace "/절대/경로/프로젝트" --tailscale --write --visual-qa
 ```
+
+이미 등록한 연결에서 Visual QA를 새로 켜려면 새 `--state-dir`로 Gemini 앱을 등록하세요. 기존 HTTPS 프록시(`--origin`)를 사용할 때는 Visual QA 설정과 분리된 OAuth용 `--state-dir`를 지정하세요. 샘플 사이트를 워크스페이스로 지정해 위 흐름을 확인할 수 있습니다. [화면 검사 예제](examples/visual-qa/)
+
+### 결과 확인
+
+`run_visual_qa`를 `preset` 없이 호출해 승인된 프리셋을 조회한 다음, 프리셋을 지정해 실행합니다. 기본 대기는 최대 25초입니다. 이후에도 실행 중이면 반환된 작업 ID로 `get_workspace_job`을 호출합니다. 완료 응답에는 클릭 가능한 Drive 폴더·개별 캡처 링크와 `Drive path`가 표시됩니다.
+
+- `00-overview-<project>.webp`에서 모든 샷의 해상도, 변경 여부, 런타임 이슈를 한눈에 확인합니다.
+- 변경 샷에 `diff-<shot>.webp` 링크가 있으면 열어 이전·현재 화면과 변경 픽셀을 비교합니다. `sharp`가 설치되어 있어야 요약과 비교 이미지를 생성할 수 있습니다.
+- `runtimeAudit`의 콘솔 오류, 페이지 오류, 가로 오버플로를 확인합니다. Gemini에 픽셀 검수를 요청할 때는 Drive 파일 첨부 기능으로 요약이나 필요한 이미지를 추가하세요. 최근 게시 결과만 보려면 `get_latest_visual_qa`를 호출합니다.
 
 ---
 
@@ -252,7 +240,7 @@ npm ci && npm run build
 npm start -- serve \
   --workspace "/abs/path/project-a" \
   --workspace "/abs/path/project-b" \
-  --tailscale --write --images --bash-safe \
+  --tailscale --write --bash-safe \
   --checkpoint-dir "/abs/path/private-checkpoints"
 
 # 두 번째 터미널에서 Gemini 등록
@@ -264,7 +252,7 @@ npm start -- enroll --tailscale --redirect-uri "PASTE_GEMINI_REDIRECT_URI"
 Cloudflare Tunnel, Caddy, Nginx 등으로 공개 HTTPS 주소의 모든 경로를 `http://127.0.0.1:8798`(기본 포트, `--port`로 변경 가능)으로 프록시하세요. 인증 헤더와 스트리밍 응답을 유지해야 합니다.
 
 ```sh
-npm start -- serve --workspace "/abs/path/project" --origin https://worker.example.com --write --images --bash-safe
+npm start -- serve --workspace "/abs/path/project" --origin https://worker.example.com --write --bash-safe
 npm start -- enroll --origin https://worker.example.com --redirect-uri "PASTE_GEMINI_REDIRECT_URI"
 ```
 
@@ -278,6 +266,7 @@ npm start -- enroll --origin https://worker.example.com --redirect-uri "PASTE_GE
 | --- | --- |
 | `--workspace PATH` *(반복 가능)* | 하나의 세션에 여러 로컬 프로젝트를 동시에 등록 |
 | `--checkpoint-dir PATH` | 보호된 파일 수정 이력 저장 및 `checkpoint_list` / `checkpoint_restore` 활성화 |
+| `--skills-dir PATH` | 글로벌 공용 스킬 폴더 연결(예: `~/.agents/skills`). 자동 인식 없이 명시적 `load_skill` 호출 시에만 로드되며 핫 리로드·퍼지 매칭·`bash` `$FW_SKILLS_DIR` 주입을 지원 *(OAuth 재등록 불필요)* |
 | `--skills-config PATH` | 워크스페이스별 커스텀 스킬 카탈로그 게시 (기본 번들: `skills/visual-qa/`, `skills/gemini-frontend-design/`) |
 | `--diagnostics-log PATH` | 비밀정보가 제거된 JSONL 진단 로그 기록 (백엔드 Bearer 인증 `/healthz` 엔드포인트와 연동) |
 | `--codex-debate-config PATH` | 독립 읽기 전용 Codex 리뷰(`codex_debate`, `get_codex_debate`, `cancel_codex_debate`) |

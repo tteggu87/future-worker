@@ -12,8 +12,10 @@ export function waitMilliseconds(limit: number, recommended?: number) {
   return z.number().int().min(0).max(limit).optional().describe(description);
 }
 
-export function clampedJobWait(limit: number) {
-  return z.number().int().min(0).optional().describe(`Omit or use 0 to return immediately. Visual QA waits are capped at ${limit} ms.`);
+export function clampedJobWait(limit: number, defaultMs = 0) {
+  const description = defaultMs > 0 ? `Defaults to waiting up to ${defaultMs} ms. Use 0 to return immediately.`
+    : "Omit or use 0 to return immediately.";
+  return z.number().int().min(0).optional().describe(`${description} Visual QA waits are capped at ${limit} ms.`);
 }
 
 export function waitSignal(request: AbortSignal | undefined, call: AbortSignal | undefined): AbortSignal | undefined {

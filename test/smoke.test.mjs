@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { access, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -13,7 +12,6 @@ import { startBackend } from '../dist/http.js';
 
 const readTools = ['git', 'inspect_workspace', 'list_workspaces', 'open_workspace', 'read', 'search', 'tree', 'workspace_snapshot'];
 const writeTools = ['apply_patch', 'edit', 'write'];
-const imageTools = ['inspect_image', 'view_image'];
 const pixel = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aF9sAAAAASUVORK5CYII=',
   'base64'
@@ -34,7 +32,7 @@ async function withWorkspace(options, verify) {
     await writeFile(join(outside, 'outside.txt'), 'outside fixture content\n');
     await symlink(outside, join(root, 'outside-link'), process.platform === 'win32' ? 'junction' : 'dir');
     const canonicalRoot = realpathSync.native(root);
-    const backend = await startBackend({ root: canonicalRoot, write: false, bashFull: false, images: false, ...options });
+    const backend = await startBackend({ root: canonicalRoot, write: false, bashFull: false, ...options });
     const endpoint = new URL(`http://127.0.0.1:${backend.port}/mcp`);
     const client = new Client({ name: 'future-worker-smoke', version: '0.1.0' });
     try {
@@ -120,20 +118,18 @@ test('read-only workspace requires a bearer token and blocks private paths', asy
   });
 });
 
-test('each capability appears only when explicitly enabled', async () => {
-  for (const [options, extraTools] of [
-    [{ write: true }, writeTools],
-    [{ images: true }, imageTools]
-  ]) {
-    await withWorkspace(options, async ({ client }) => {
-      assert.deepEqual(await toolNames(client), [...readTools, ...extraTools].sort());
-    });
-  }
+test('write tools require explicit opt-in and native image tools are unavailable', async () => {
+  await withWorkspace({ write: true }, async ({ client }) => {
+    const names = await toolNames(client);
+    assert.deepEqual(names, [...readTools, ...writeTools].sort());
+    assert.equal(names.includes('view_image'), false);
+    assert.equal(names.includes('inspect_image'), false);
+  });
 });
 
-test('writable workspace rejects stale edits and supports full Bash and image bytes', async () => {
-  await withWorkspace({ write: true, bashFull: true, images: true }, async ({ client, root }) => {
-    assert.deepEqual(await toolNames(client), [...readTools, ...writeTools, ...imageTools, 'bash'].sort());
+test('writable workspace rejects stale edits and supports full Bash', async () => {
+  await withWorkspace({ write: true, bashFull: true }, async ({ client, root }) => {
+    assert.deepEqual(await toolNames(client), [...readTools, ...writeTools, 'bash'].sort());
     const workspace_id = await workspaceId(client);
     const read = await call(client, 'read', { workspace_id, path: 'sample.txt' });
     const editArguments = {
@@ -165,19 +161,6 @@ test('writable workspace rejects stale edits and supports full Bash and image by
     assert.equal(bash.structuredContent.exitCode, 0);
     assert.equal(bash.structuredContent.stdout, 'future-worker-full-bash');
     await assertDenied(client, 'bash', { workspace_id, cwd: '..', command: 'pwd' });
-
-    const image = await call(client, 'view_image', {
-      images: ['pixel.png', 'sample.webp'].map(path => ({ workspace_id, path }))
-    });
-    const blocks = image.content.filter(item => item.type === 'image');
-    assert.equal(image.isError, undefined);
-    assert.deepEqual(blocks.map(block => block.mimeType), ['image/png', 'image/webp']);
-    assert.deepEqual(blocks.map(block => Buffer.from(block.data, 'base64')), [pixel, webp]);
-    const inspected = await call(client, 'inspect_image', { workspace_id, path: 'pixel.png' });
-    assert.equal(inspected.isError, undefined);
-    assert.match(inspected.content[0].text, /pixel\.png.*1×1/);
-    assert.equal(inspected.structuredContent.sha256, createHash('sha256').update(pixel).digest('hex'));
-    await assertDenied(client, 'view_image', { workspace_id, path: '../outside.txt' });
   });
 });
 
@@ -201,17 +184,4 @@ test('the CLI rejects OAuth state nested inside a case alias of the workspace', 
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }
-});
-
-test('after a workspace change image batches use per-item IDs, including for a single remaining project', async () => {
-  await withWorkspace({ images: true, requireWorkspaceId: true }, async ({ client }) => {
-    const workspace_id = await workspaceId(client);
-    const path = 'pixel.png';
-    await assertDenied(client, 'view_image', { path });
-    await assertDenied(client, 'view_image', { images: [{ path }] });
-    await assertDenied(client, 'view_image', { images: [{ path, workspace_id: 'removed' }] });
-    const view = await call(client, 'view_image', { images: [{ path, workspace_id }] });
-    assert.ok(!view.isError);
-    assert.equal(view.structuredContent.workspace_id, workspace_id);
-  });
 });

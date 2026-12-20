@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { BashMode, WriteMode } from "./config.js";
+import { writePrivateStateFile } from "./extensions/tasksStore.js";
 import type { VisualPreset } from "./visualQa/types.js";
 
 export interface WorkspaceProfile {
@@ -84,11 +85,6 @@ export function saveWorkspaceProfile(root: string, profile: WorkspaceProfile): s
     ...rest,
     root: canonicalRoot
   };
-  fs.writeFileSync(filePath, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 });
-  try {
-    fs.chmodSync(filePath, 0o600);
-  } catch {
-    // Best-effort permission repair for filesystems that support chmod.
-  }
+  writePrivateStateFile(filePath, Buffer.from(`${JSON.stringify(payload, null, 2)}\n`));
   return filePath;
 }

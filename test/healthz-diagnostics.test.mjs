@@ -23,7 +23,6 @@ test("/healthz requires bearer auth, reports multi-workspace capabilities, and w
     write: true,
     bashMode: "safe",
     bashFull: false,
-    images: true,
     diagnosticsPath: diagFile
   });
 
@@ -45,7 +44,7 @@ test("/healthz requires bearer auth, reports multi-workspace capabilities, and w
     assert.equal(body.workspaces, 2);
     assert.equal(body.capabilities.write, true);
     assert.equal(body.capabilities.bash_mode, "safe");
-    assert.equal(body.capabilities.images, true);
+    assert.equal(body.capabilities.images, undefined);
     assert.equal(body.capabilities.visual_qa, false);
 
     // Trigger an unauthorized /mcp call to verify JSONL diagnostics recording

@@ -17,16 +17,13 @@ import { registerBashTool, type BashTerminationObserver } from "./tools/bash.js"
 import { boundTaggedBatchRead } from "./tools/batchRead.js";
 import { registerCheckpointTools, type CheckpointJournal } from "./tools/checkpoint.js";
 import { registerCodexTaskTools } from "./tools/codexTasks.js";
-import type { RegisterTool, ToolHandler } from "./tools/contracts.js";
+import { READ_ONLY_ANNOTATIONS, type RegisterTool, type ToolHandler } from "./tools/contracts.js";
 import { registerGeminiDebateTools } from "./tools/debate.js";
 import { registerFileMutationTools, registerReadTool } from "./tools/files.js";
 import { registerGeminiJobTools, registerGeminiReviewApplyTool } from "./tools/geminiJobs.js";
 import { registerGitTools } from "./tools/git.js";
-import { registerImageTools } from "./tools/images.js";
 import { registerVisualQaTools } from "./tools/visualQa.js";
 import { registerWorkspaceTools } from "./tools/workspace.js";
-import type { DriveResult } from "./visualDrive.js";
-import type { createVisualQa } from "./visualQa.js";
 import type { VisualQa } from "./visualQa/runner.js";
 import { workspaceProjects, type WorkspaceCatalogEntry } from "./workspaceCatalog.js";
 
@@ -41,7 +38,6 @@ export interface ServerOptions {
   bashFull: boolean;
   bashFullRoots?: readonly string[];
   maxBashTimeoutMs?: number;
-  images: boolean;
   analysisEnabled?: boolean;
   checkpoints?: readonly CheckpointConfig[];
   checkpointRestoreRoots?: readonly string[];
@@ -51,7 +47,6 @@ export interface ServerOptions {
   workspaceRegistry?: WorkspaceRegistry;
   requestSignal?: AbortSignal;
   recordBashTermination?: BashTerminationObserver;
-  visualQa?: ReturnType<typeof createVisualQa>;
   visualQaRunner?: VisualQa;
   visualQaRoots?: readonly string[];
   codexDebate?: GeminiCodexDebate;
@@ -69,16 +64,11 @@ export interface ServerOptions {
   }) => void;
 }
 
-const annotationsRead = { readOnlyHint: true, openWorldHint: false, destructiveHint: false };
-const annotationsWrite = { readOnlyHint: false, destructiveHint: true, openWorldHint: false };
-
 export function createFutureWorkerServer(options: ServerOptions): McpServer {
   const effectiveBashMode: BashMode = options.bashMode ?? (options.bashFull ? "full" : "off");
   const isFullBash = effectiveBashMode === "full";
   const isSafeBash = effectiveBashMode === "safe";
-  if (options.visualQa && (!options.write || !isFullBash)) {
-    throw new Error("Visual QA requires write and full Bash access.");
-  }
+  if (options.visualQaRunner && !options.write) throw new Error("Visual QA requires write access.");
   if (isFullBash && !options.write) throw new Error("Full Bash requires write permission.");
   if (isSafeBash && !options.write) throw new Error("Safe Bash requires write permission.");
 
@@ -115,7 +105,6 @@ export function createFutureWorkerServer(options: ServerOptions): McpServer {
     geminiCodexDebate: Boolean(options.codexDebate),
     geminiCodexTasks: Boolean(options.codexTasks),
     geminiGitPublish: Boolean(options.codexTasks?.hasGitPublish),
-    imageViewer: options.images,
     writeMode: options.write ? "workspace" : "off",
     bashMode: effectiveBashMode,
     geminiBashScope: isFullBash ? "full" : isSafeBash ? "workspace" : undefined,
@@ -147,7 +136,7 @@ export function createFutureWorkerServer(options: ServerOptions): McpServer {
       "Use list_workspaces to find available workspace IDs and permissions. Use open_workspace, tree, search, inspect_workspace, and git to explore.",
       "Use read with path or files. Large previews sample head, middle and tail. Focus with around_line, ranges or mode (lines, outline, overview, head, middle, tail). For edits, pass the full-file SHA-256 from read to edit, write, or apply_patch.",
       "If checkpoint tools are available, use checkpoint_list and checkpoint_restore (dry_run first) to roll back protected writes.",
-      "If run_visual_qa is available, use it to publish screenshots to Google Drive and get_latest_visual_qa for the latest run. Use view_image to inspect workspace images."
+      "If run_visual_qa is available, use it to publish screenshots to Google Drive and get_latest_visual_qa for the latest run."
     ].join(" ")
   });
 
@@ -179,7 +168,7 @@ export function createFutureWorkerServer(options: ServerOptions): McpServer {
       title: toolOptions.title as string | undefined,
       description: (toolOptions.description as string | undefined) ?? name,
       inputSchema: schema,
-      annotations: (toolOptions.annotations as typeof annotationsRead | undefined) ?? annotationsRead
+      annotations: (toolOptions.annotations as typeof READ_ONLY_ANNOTATIONS | undefined) ?? READ_ONLY_ANNOTATIONS
     }, async (args, extra) => {
       try {
         const signal = options.requestSignal ? AbortSignal.any([options.requestSignal, extra.signal]) : extra.signal;
@@ -224,18 +213,13 @@ export function createFutureWorkerServer(options: ServerOptions): McpServer {
     registerBashTool(register, toolCtx, options.requestSignal, options.recordBashTermination);
   }
 
-  if (options.images) {
-    registerImageTools(register, toolCtx, workspaceIdSchema);
-  }
-
-  const visualQa = options.visualQa;
   const visualQaRunner = options.visualQaRunner;
   const codexTasks = options.write ? options.codexTasks : undefined;
   const vmJobs = options.vmJobs;
   const usesUnifiedJobPolling = Boolean(vmJobs || codexTasks || options.hasExternalJobPolling);
 
   if (options.codexDebate) {
-    registerGeminiDebateTools(register, workspaces, options.codexDebate, options.images, options.requestSignal);
+    registerGeminiDebateTools(register, workspaces, options.codexDebate, options.requestSignal);
   }
 
   if (codexTasks) {
@@ -251,46 +235,6 @@ export function createFutureWorkerServer(options: ServerOptions): McpServer {
       codexTasks ? (ws, limit, status) => codexTasks.recent(ws, limit, status) : () => [],
       { registerStandaloneJobPolling: !usesUnifiedJobPolling }
     );
-  } else if (visualQa) {
-    function driveResult(value: DriveResult) {
-      const lines = [`Capture check: ${value.status}`, `Google Drive folder: ${value.folder_url}`,
-        ...value.images.map(image => `${image.file_name}: ${image.url}`)];
-      return { content: [{ type: "text" as const, text: lines.join("\n") }], structuredContent: { ...value } };
-    }
-    register("run_visual_qa", {
-      title: "Run Visual QA",
-      description: "Run the operator-configured visual check and publish screenshots to private Google Drive. Use a new operation_id for a new run and reuse it for retry.",
-      inputSchema: {
-        workspace_id: workspaceIdSchema,
-        operation_id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/),
-        wait_ms: z.number().int().min(0).max(8_000).default(3_000)
-      },
-      annotations: { ...annotationsWrite, openWorldHint: true }
-    }, async (args, signal) => {
-      const workspace = workspaces.getWorkspace(args.workspace_id);
-      if (workspace.root !== options.root) {
-        throw new WorkspaceError("Legacy Visual QA is only configured for the primary workspace.");
-      }
-      const value = await visualQa.submit(args.operation_id, args.wait_ms, signal!);
-      return value.status === "running"
-        ? { content: [{ type: "text" as const, text: `Visual QA is running. Call run_visual_qa again with operation_id ${value.operation_id}.` }], structuredContent: value }
-        : driveResult(value);
-    });
-    register("get_latest_visual_qa", {
-      title: "Get Latest Visual QA",
-      description: "Get the folder and screenshot links for the latest published visual check in Google Drive.",
-      inputSchema: { workspace_id: workspaceIdSchema },
-      annotations: { ...annotationsRead, openWorldHint: true }
-    }, async (args, signal) => {
-      const workspace = workspaces.getWorkspace(args.workspace_id);
-      if (workspace.root !== options.root) {
-        throw new WorkspaceError("Legacy Visual QA is only configured for the primary workspace.");
-      }
-      const value = await visualQa.latest(signal!);
-      return value
-        ? driveResult(value)
-        : { content: [{ type: "text" as const, text: "No Visual QA run has been published for this project yet." }], structuredContent: { published: false } };
-    });
   }
 
   if (vmJobs || codexTasks) {
@@ -319,12 +263,9 @@ export function createFutureWorkerServer(options: ServerOptions): McpServer {
     projects,
     readWorkspaceId: workspaceIdSchema,
     mutationWorkspaceId: workspaceIdSchema,
-    imagesEnabled: options.images,
     getPublishedSkills,
     checkpointStore,
-    visualQaAvailable: visualQaRunner
-      ? (ws) => visualQaRunner.available(ws)
-      : visualQa ? (ws) => ws.root === options.root : undefined,
+    visualQaAvailable: visualQaRunner ? (ws) => visualQaRunner.available(ws) : undefined,
     debateCapability: options.codexDebate ? (ws) => options.codexDebate!.capability(ws) : undefined,
     codexTaskCapability: codexTasks ? (ws) => codexTasks.capability(ws) : undefined,
     validationCapability: vmJobs ? (ws) => vmJobs.workspaceValidation(ws) : undefined,

@@ -1,9 +1,10 @@
 import { z } from "zod";
 
 export const MAX_VISUAL_SHOTS = 32;
-export const MAX_VISUAL_BYTES = 256 * 1024;
-export const MAX_VISUAL_PIXELS = 8_000_000;
-export const MAX_VISUAL_DIMENSION = 4096;
+export const MAX_VISUAL_BYTES = 1024 * 1024;
+export const MAX_OVERVIEW_BYTES = 2 * 1024 * 1024;
+export const MAX_VISUAL_PIXELS = 24_000_000;
+export const MAX_VISUAL_DIMENSION = 16_384;
 export const VISUAL_QUALITY = 85;
 
 const reservedWindowsName = /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i;
@@ -40,16 +41,23 @@ const presetFields = {
 };
 
 const frameDimensions = {
-  width: z.number().int().min(1).max(MAX_VISUAL_DIMENSION),
-  height: z.number().int().min(1).max(MAX_VISUAL_DIMENSION)
+  width: z.number().int().min(1).max(4096),
+  height: z.number().int().min(1).max(4096)
 };
-const validPixels = ({ width, height }: { width: number; height: number }) => width * height <= MAX_VISUAL_PIXELS;
+const validPixels = ({ width, height }: { width: number; height: number }) => width * height <= 8_000_000;
 
 export const visualViewportSchema = z.strictObject({
   name: visualIdSchema,
   ...frameDimensions,
   deviceScaleFactor: z.literal(1)
 }).refine(validPixels, "Viewport pixel count exceeds the supported limit.");
+
+const captureDimensionsSchema = z.strictObject({
+  name: visualIdSchema,
+  width: z.number().int().min(1).max(MAX_VISUAL_DIMENSION),
+  height: z.number().int().min(1).max(MAX_VISUAL_DIMENSION),
+  deviceScaleFactor: z.literal(1)
+}).refine(({ width, height }) => width * height <= MAX_VISUAL_PIXELS, "Capture pixel count exceeds the supported limit.");
 
 export const visualShotAuditSchema = z.strictObject({
   consoleErrors: z.number().int().min(0).max(1_000_000),
@@ -77,7 +85,8 @@ const builtinWebPresetSchema = z.strictObject({
     id: visualIdSchema,
     path: originPathSchema,
     waitForSelector: z.string().trim().min(1).max(512).optional(),
-    waitForNetworkIdle: z.boolean().optional()
+    waitForNetworkIdle: z.boolean().optional(),
+    fullPage: z.boolean().optional()
   })).min(1).max(MAX_VISUAL_SHOTS),
   viewports: z.array(z.strictObject({ name: visualIdSchema, ...frameDimensions })
     .refine(validPixels, "Viewport pixel count exceeds the supported limit.")).min(1).max(MAX_VISUAL_SHOTS)
@@ -101,23 +110,37 @@ export const visualStageSchema = z.enum([
 ]);
 
 const driveIdSchema = z.string().min(1).max(256).regex(/^[A-Za-z0-9_-]+$/);
+const driveFileUrlSchema = z.string().regex(/^https:\/\/drive\.google\.com\/file\/d\/[A-Za-z0-9_-]+\/view$/);
+export const visualDriveDeliveryFields = {
+  drivePath: z.string().min(1).max(512).optional(),
+  overviewFileName: z.string().regex(/^00-overview-[a-z0-9][a-z0-9_-]*\.webp$/).optional(),
+  overviewFileId: driveIdSchema.optional(),
+  overviewUrl: driveFileUrlSchema.optional()
+};
 const webpNameSchema = z.string().refine((value) => value.endsWith(".webp") &&
   visualIdSchema.safeParse(value.slice(0, -5)).success, "Use an approved shot ID with a .webp extension.");
 
 export const visualAssetSchema = z.strictObject({
   id: visualIdSchema,
   fileName: webpNameSchema,
-  viewport: visualViewportSchema,
+  viewport: captureDimensionsSchema,
   bytes: z.number().int().min(1).max(MAX_VISUAL_BYTES),
-  quality: z.literal(VISUAL_QUALITY),
+  quality: z.number().int().min(40).max(100),
+  fullPage: z.boolean().optional(),
   sha256: z.string().regex(/^[a-f0-9]{64}$/),
   changed: z.boolean(),
   diffRatio: z.number().min(0).max(1).nullable().optional(),
   diffReason: z.string().min(1).max(128).optional(),
   driveFileId: driveIdSchema.optional(),
+  driveUrl: driveFileUrlSchema.optional(),
+  diffFileName: z.string().regex(/^diff-[a-z0-9][a-z0-9_-]*\.webp$/).optional(),
+  diffDriveFileId: driveIdSchema.optional(),
+  diffDriveUrl: driveFileUrlSchema.optional(),
   audit: visualShotAuditSchema.optional(),
   routeId: visualIdSchema.optional()
-}).refine(({ id, fileName }) => fileName === `${id}.webp`, "Asset filename does not match the shot ID.");
+}).refine(({ id, fileName, diffFileName }) =>
+  fileName === `${id}.webp` && (diffFileName === undefined || diffFileName === `diff-${id}.webp`),
+  "Asset filename does not match the shot ID.");
 
 export const visualResultSchema = z.strictObject({
   project: visualIdSchema,
@@ -141,6 +164,7 @@ export const visualResultSchema = z.strictObject({
       folderUrl: z.string().regex(/^https:\/\/drive\.google\.com\/drive\/folders\/[A-Za-z0-9_-]+$/),
       manifestFileId: driveIdSchema,
       latestFileId: driveIdSchema,
+      ...visualDriveDeliveryFields,
       retention: z.strictObject({
         status: z.enum(["complete", "pending"]),
         retired: z.array(driveIdSchema).max(256)
@@ -166,6 +190,7 @@ export function visualManifest(result: VisualResult) {
 
 export interface VisualShotMetadata {
   viewport?: VisualViewport;
+  fullPage?: boolean;
   audit?: VisualShotAudit;
   routeId?: string;
 }

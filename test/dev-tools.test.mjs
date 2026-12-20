@@ -33,7 +33,7 @@ async function withServer(setupOptions, verify) {
     const canonicalSecond = realpathSync.native(second);
     const opts = typeof setupOptions === 'function'
       ? setupOptions({ root: canonicalRoot, second: canonicalSecond, checkpointsDir })
-      : { root: canonicalRoot, write: false, bashFull: false, images: false, ...setupOptions };
+      : { root: canonicalRoot, write: false, bashFull: false, ...setupOptions };
     const backend = await startBackend(opts);
     const client = new Client({ name: 'future-worker-dev-test', version: '0.1.0' });
     try {
@@ -56,7 +56,7 @@ function call(client, name, args = {}) {
 
 test('batch read, outline mode, inspect_workspace, and multi-workspace selection work', async () => {
   await withServer(({ root, second }) => ({
-    root, roots: [root, second], write: false, bashFull: false, images: false
+    root, roots: [root, second], write: false, bashFull: false
   }), async ({ client }) => {
     const listed = await call(client, 'list_workspaces');
     assert.equal(listed.isError, undefined);
@@ -88,7 +88,7 @@ test('batch read, outline mode, inspect_workspace, and multi-workspace selection
 
 test('apply_patch, git status/diff/log/impact, and checkpoint list/restore work end-to-end', async () => {
   await withServer(({ root, checkpointsDir }) => ({
-    root, write: true, bashFull: false, images: false,
+    root, write: true, bashFull: false,
     checkpoints: [{ root, directory: checkpointsDir }],
     checkpointRestoreRoots: [root]
   }), async ({ client, root }) => {
@@ -148,7 +148,7 @@ test('apply_patch, git status/diff/log/impact, and checkpoint list/restore work 
 
 test('safe bash allows allowlisted commands and blocks arbitrary shell commands', async () => {
   await withServer(({ root }) => ({
-    root, write: true, bashMode: 'safe', bashFull: false, images: false
+    root, write: true, bashMode: 'safe', bashFull: false
   }), async ({ client }) => {
     const listed = await call(client, 'list_workspaces');
     const workspace_id = listed.structuredContent.available_roots[0].workspace_id;

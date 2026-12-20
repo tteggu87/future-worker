@@ -93,7 +93,6 @@ fs.writeFileSync(path.join(outDir, "home-desktop.webp"), data);
     root: workspace,
     write: true,
     bashFull: true,
-    images: true,
     visualQaRunner: runner,
     visualQaRoots: [workspace]
   });

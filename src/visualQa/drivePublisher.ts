@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { addAbortListener } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -8,16 +9,18 @@ import { syncPrivateStateDirectory, taskStateDirectory, writePrivateStateFile } 
 import { WorkspaceError } from "../guard.js";
 import {
   connectVisualRcloneDrive, loadVisualDriveBinding, type ConnectVisualDrive,
-  type VisualDriveBinding, type VisualDriveFile, type VisualDriveSink
+  type VisualDriveAsset, type VisualDriveBinding, type VisualDriveFile, type VisualDriveSink
 } from "./driveRclone.js";
 import { recoverVisualProcesses } from "./process.js";
-import { visualIdSchema, visualManifest, visualResultSchema, type VisualResult } from "./types.js";
-import { readNormalizedWebp } from "./webp.js";
+import { visualDriveDeliveryFields, visualIdSchema, visualManifest, visualResultSchema, type VisualResult } from "./types.js";
+import { readNormalizedWebp, readVisualArtifact } from "./webp.js";
 
 const jobIdSchema = z.string().regex(GEMINI_JOB_ID);
 const driveIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,256}$/);
 const shaSchema = z.string().regex(/^[a-f0-9]{64}$/);
 const identity = z.strictObject({ id: driveIdSchema, sha256: shaSchema });
+const driveDeliverySchema = z.strictObject(visualDriveDeliveryFields);
+type DriveDelivery = z.infer<typeof driveDeliverySchema>;
 const workspaceKeySchema = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,95}$/);
 const runRefSchema = z.strictObject({
   runId: z.uuid(),
@@ -55,6 +58,7 @@ const journalSchema = z.discriminatedUnion("state", [
   }),
   z.strictObject({
     ...journalFields, state: z.literal("committing"), folderId: driveIdSchema, manifestFileId: driveIdSchema,
+    delivery: driveDeliverySchema.optional(),
     writeAttemptedAt: z.int().positive().optional()
   }),
   z.strictObject({ ...journalFields, state: z.literal("committed") })
@@ -126,7 +130,12 @@ function matches(actual: VisualDriveFile | undefined, expected: z.infer<typeof i
   return actual.id === expected.id && sha256(actual.bytes) === expected.sha256;
 }
 
-function latestContents(result: VisualResult, folderId: string, manifestFileId: string): Buffer {
+function fileUrl(id: string): string {
+  return `https://drive.google.com/file/d/${id}/view`;
+}
+
+function latestContents(result: VisualResult, folderId: string, manifestFileId: string,
+                        { drivePath, overviewFileName, overviewFileId, overviewUrl }: DriveDelivery = {}): Buffer {
   return json({
     schemaVersion: 2,
     project: result.project,
@@ -135,7 +144,12 @@ function latestContents(result: VisualResult, folderId: string, manifestFileId: 
     runFolder: result.runFolder,
     folderId,
     manifestFileId,
-    assets: result.assets.map(({ id, driveFileId, sha256 }) => ({ id, driveFileId, sha256 }))
+    drivePath,
+    overviewFileName,
+    overviewFileId,
+    overviewUrl,
+    assets: result.assets.map(({ id, driveFileId, sha256, driveUrl, diffFileName, diffDriveFileId, diffDriveUrl }) =>
+      ({ id, driveFileId, sha256, driveUrl, diffFileName, diffDriveFileId, diffDriveUrl }))
   });
 }
 
@@ -144,7 +158,7 @@ function expectedLatest(result: VisualResult | undefined): z.infer<typeof identi
   if (result.drive.status !== "published") throw stateError();
   return {
     id: result.drive.latestFileId,
-    sha256: sha256(latestContents(result, result.drive.folderId, result.drive.manifestFileId))
+    sha256: sha256(latestContents(result, result.drive.folderId, result.drive.manifestFileId, result.drive))
   };
 }
 
@@ -157,7 +171,7 @@ export class VisualPublisher {
 
   constructor(private readonly options: VisualPublisherOptions) {
     this.connect = options.connect ?? ((binding, signal, workspace) =>
-      connectVisualRcloneDrive(binding, options.allowedRoots, signal, workspace));
+      connectVisualRcloneDrive(binding, options.allowedRoots, signal, workspace, options.home));
   }
 
   async withWorkspaceLock<T>(workspaceKey: string, signal: AbortSignal, work: () => Promise<T>): Promise<T> {
@@ -208,14 +222,31 @@ export class VisualPublisher {
     jobId: string;
     directory: string;
     result: VisualResult;
+    artifacts?: readonly VisualDriveAsset[];
     signal: AbortSignal;
   }): Promise<VisualResult> {
     const { workspaceKey, directory, signal } = input;
     const jobId = jobIdSchema.parse(input.jobId);
     const result = visualResultSchema.parse(input.result);
+    const extras = new Map(input.artifacts?.map(artifact => [artifact.fileName, artifact]));
+    const overviewName = `00-overview-${result.project}.webp`;
+    const overviewFileName = extras.has(overviewName) ? overviewName : undefined;
+    const expectedExtras = result.assets.flatMap(({ id, diffFileName }) => {
+      if (!diffFileName) return [];
+      if (diffFileName !== `diff-${id}.webp`) throw stateError();
+      return [diffFileName];
+    });
+    if (overviewFileName) expectedExtras.push(overviewFileName);
+    const fileNames = [...result.assets.map(({ fileName }) => fileName), ...expectedExtras];
+    if (extras.size !== (input.artifacts?.length ?? 0) || extras.size !== expectedExtras.length ||
+        expectedExtras.some(name => !extras.has(name)) || new Set(fileNames).size !== fileNames.length) throw stateError();
     const workspace = this.workspace(workspaceKey);
     await this.recoverWorkspace(workspaceKey, signal);
     const binding = this.binding();
+    const drivePath = `${binding.remote.split(":")[1]}/${result.project}/${result.suite}/${result.runFolder}`;
+    if (!driveDeliverySchema.shape.drivePath.safeParse(drivePath).success) {
+      throw new WorkspaceError("The Visual Drive path is too long. Use a shorter binding path, project, or suite name.");
+    }
     const sink = await this.connect(binding, signal, workspace);
     const projectId = await this.claimWorkspace(sink, binding, result.project, workspaceKey, workspace, signal);
     const suiteId = await sink.ensureFolder(projectId, result.suite, signal);
@@ -240,17 +271,27 @@ export class VisualPublisher {
         const bytes = await readNormalizedWebp(path.join(directory, asset.fileName), asset, signal);
         writePrivateStateFile(path.join(run, asset.fileName), bytes);
       }
+      for (const artifact of extras.values()) {
+        const bytes = await readVisualArtifact(path.join(directory, artifact.fileName), artifact, signal);
+        writePrivateStateFile(path.join(run, artifact.fileName), bytes);
+      }
       const stagedName = stagingName(result.runId);
       record.mkdirAttemptedAt = Date.now();
       this.save(record);
       record.folderId = await sink.ensureFolder(suiteId, stagedName, signal);
       this.save(record);
-      const ids = await sink.uploadAssets(record.folderId, run, result.assets, signal);
-      const assets = result.assets.map(asset => ({
-        ...asset,
-        driveFileId: driveIdSchema.parse(ids[asset.fileName])
-      }));
-      if (new Set(assets.map(({ driveFileId }) => driveFileId)).size !== assets.length) throw stateError();
+      const ids = await sink.uploadAssets(record.folderId, run, [...result.assets, ...extras.values()], signal);
+      const verifiedIds = new Map(fileNames.map(name => [name, driveIdSchema.parse(ids[name])]));
+      if (Object.keys(ids).length !== verifiedIds.size || new Set(verifiedIds.values()).size !== verifiedIds.size) throw stateError();
+      const assets = result.assets.map(asset => {
+        const driveFileId = verifiedIds.get(asset.fileName)!;
+        const diffDriveFileId = asset.diffFileName ? verifiedIds.get(asset.diffFileName) : undefined;
+        return { ...asset, driveFileId, driveUrl: fileUrl(driveFileId),
+          ...(diffDriveFileId && { diffDriveFileId, diffDriveUrl: fileUrl(diffDriveFileId) }) };
+      });
+      const overviewFileId = overviewFileName ? verifiedIds.get(overviewFileName) : undefined;
+      const delivery: DriveDelivery = { drivePath,
+        ...(overviewFileId && { overviewFileName, overviewFileId, overviewUrl: fileUrl(overviewFileId) }) };
       const publication = { ...result, assets };
       const manifest = path.join(run, "manifest.json");
       writeState(manifest, visualManifest(publication));
@@ -262,7 +303,7 @@ export class VisualPublisher {
       this.save(record);
       signal.throwIfAborted();
       const intent: Committing = {
-        ...this.jobFields(record), state: "committing", result: publication, folderId: record.folderId, manifestFileId
+        ...this.jobFields(record), state: "committing", result: publication, folderId: record.folderId, manifestFileId, delivery
       };
       this.save(intent);
       commitStarted = true;
@@ -323,7 +364,7 @@ export class VisualPublisher {
 
   private async commit(workspace: string, record: Committing, sink: VisualDriveSink, binding: VisualDriveBinding, signal: AbortSignal): Promise<VisualResult> {
     const run = this.runDirectory(workspace, record.result.runId);
-    const pointer = latestContents(record.result, record.folderId, record.manifestFileId);
+    const pointer = latestContents(record.result, record.folderId, record.manifestFileId, record.delivery);
     const current = await sink.read(record.suiteId, "latest.json", signal);
     if (await sink.folder(record.suiteId, record.result.runFolder, signal) !== record.folderId) throw conflict();
     let latestFileId: string;
@@ -353,6 +394,7 @@ export class VisualPublisher {
         folderUrl: "https://drive.google.com/drive/folders/" + record.folderId,
         latestFileId,
         manifestFileId: record.manifestFileId,
+        ...record.delivery,
         retention: { status: "pending", retired: [] }
       }
     };
@@ -378,14 +420,22 @@ export class VisualPublisher {
     this.clearPending(workspace, record.jobId);
 
     const retired: RunRef[] = [];
-    for (const ref of suite.runs.slice(binding.defaultRetention)) {
-      if (ref.rootId !== record.rootId || ref.suiteId !== record.suiteId || ref.folderId === record.folderId) break;
-      try {
-        await sink.trashFolder(ref.suiteId, ref.runFolder, ref.folderId, signal);
+    const retentionSignal = AbortSignal.timeout(5_000);
+    let onRetentionTimeout: Disposable | undefined;
+    const deadline = new Promise<never>((_resolve, reject) => {
+      onRetentionTimeout = addAbortListener(retentionSignal, () => reject(retentionSignal.reason));
+    });
+    try {
+      for (const ref of suite.runs.slice(binding.defaultRetention)) {
+        if (ref.rootId !== record.rootId || ref.suiteId !== record.suiteId || ref.folderId === record.folderId) break;
+        retentionSignal.throwIfAborted();
+        await Promise.race([sink.trashFolder(ref.suiteId, ref.runFolder, ref.folderId, retentionSignal), deadline]);
         retired.push(ref);
-      } catch {
-        break;
       }
+    } catch {
+      // Keep unverified folders in the index so a later run can finish retention.
+    } finally {
+      onRetentionTimeout?.[Symbol.dispose]();
     }
     const retiredIds = new Set(retired.map(({ runId }) => runId));
     suite.runs = suite.runs.filter(({ runId }) => !retiredIds.has(runId));

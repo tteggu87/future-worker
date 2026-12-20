@@ -28,7 +28,7 @@ function debateResult(job: ReturnType<GeminiCodexDebate["get"]> & { duplicate?: 
 }
 
 export function registerGeminiDebateTools(
-  register: RegisterTool, workspaces: WorkspaceManager, debate: GeminiCodexDebate, imagesEnabled: boolean, requestSignal?: AbortSignal
+  register: RegisterTool, workspaces: WorkspaceManager, debate: GeminiCodexDebate, requestSignal?: AbortSignal
 ): void {
   const wait_ms = waitMilliseconds(debate.waitLimit, 25_000);
   const handle = {
@@ -36,10 +36,10 @@ export function registerGeminiDebateTools(
     job_id: codexDebateJobIdSchema.describe("Private job ID returned by codex_debate.")
   };
   register("codex_debate", {
-    title: imagesEnabled ? "Codex Code Review and Screenshot Visual QA" : "Ask Codex for a Second Opinion",
+    title: "Ask Codex for a Second Opinion",
     description: [
       "Request an independent, read-only Codex critique of code or a proposed plan.",
-      ...(imagesEnabled ? ["Use this tool for screenshot visual QA. Pass saved screenshots in image_paths to check layout, clipping, overlap, or differences between desktop and mobile. For images alone, omit snapshot_paths."] : []),
+      "Pass saved screenshots in image_paths to review layout, clipping, overlap, or desktop and mobile differences. For image-only review, omit snapshot_paths.",
       "Poll get_codex_debate for the review, or use wait_ms for a brief wait. Use at most two rounds."
     ].join(" "),
     annotations: { ...HANDOFF_WRITE_ANNOTATIONS, openWorldHint: true },

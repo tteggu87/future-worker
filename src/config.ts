@@ -54,7 +54,6 @@ export interface WorkspaceConfig {
   geminiCodexDebate?: boolean;
   geminiCodexTasks?: boolean;
   geminiGitPublish?: boolean;
-  imageViewer?: boolean;
   geminiBashScope?: GeminiBashScope;
   writeMode: WriteMode;
   bashMode: BashMode;

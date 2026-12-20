@@ -40,7 +40,6 @@ export async function stageDebateImages(
 ): Promise<StagedImage[]> {
   if (!paths.length) return [];
   validateDebateImagePaths(paths);
-  if (!config.imageViewer) throw new WorkspaceError("Workspace images are disabled by the Gemini policy.");
   const unavailable = () => new WorkspaceError("A selected debate image is missing, changed or excluded by workspace policy.");
   if (!config.allowedRoots.includes(workspace.root)) throw unavailable();
   const nestedRoots = config.allowedRoots.filter(other => other !== workspace.root && isSubpath(other, workspace.root));

@@ -12,19 +12,19 @@ import { GeminiJobs } from "./extensions/geminiJobs.js";
 import { sharedGeminiBlockedGlobs } from "./guard.js";
 import { createFutureWorkerServer } from "./mcp.js";
 import { loadPublishedSkills, resolveSkillsDir } from "./extensions/skillsCatalog.js";
-import { createVisualQa, type VisualQaOptions } from "./visualQa.js";
+import { createRuntimeBashPolicyReader } from "./runtimePolicy.js";
 import { VisualQa } from "./visualQa/runner.js";
 
 type BaseOptions = Omit<
   Parameters<typeof createFutureWorkerServer>[0],
-  "requestSignal" | "visualQa" | "visualQaRunner" | "codexDebate" | "codexTasks" | "vmJobs"
+  "requestSignal" | "visualQaRunner" | "codexDebate" | "codexTasks" | "vmJobs"
 >;
 export type StartBackendOptions = BaseOptions & {
-  visualQaConfig?: VisualQaOptions;
-  visualQaFull?: boolean;
+  visualQa?: boolean;
   codexDebateConfig?: string;
   codexTaskConfig?: string;
   executionConfig?: string;
+  bashPolicyPath?: string;
   diagnosticsPath?: string;
   extraHealth?: () => Record<string, unknown>;
   onClose?: () => Promise<void> | void;
@@ -35,28 +35,32 @@ function rpcError(res: Response, status: number, code: number, message: string):
 }
 
 export async function startBackend({
-  visualQaConfig,
-  visualQaFull,
+  visualQa,
   codexDebateConfig,
   codexTaskConfig,
   executionConfig,
+  bashPolicyPath,
   diagnosticsPath,
   extraHealth,
   onClose,
   ...options
 }: StartBackendOptions) {
   const effectiveBashMode: BashMode = options.bashMode ?? (options.bashFull ? "full" : "off");
-  if (visualQaConfig && visualQaFull) {
-    throw new Error("Choose either visualQaConfig or visualQaFull, not both.");
-  }
-  if (visualQaConfig && (!options.write || effectiveBashMode !== "full")) {
-    throw new Error("Visual QA requires write and full Bash access.");
+  if (visualQa && !options.write) {
+    throw new Error("Visual QA requires write access.");
   }
   if (codexTaskConfig && !options.write) {
     throw new Error("Codex tasks require write access.");
   }
   const diagnostics = new DiagnosticsLog(diagnosticsPath);
   const allowedRoots = options.roots?.length ? [...new Set([options.root, ...options.roots])] : [options.root];
+  const resolveBashMode = createRuntimeBashPolicyReader({
+    policyPath: bashPolicyPath,
+    fallbackBashMode: effectiveBashMode,
+    writeEnabled: options.write,
+    allowedRoots,
+    onError: (reason) => diagnostics.record("policy", reason)
+  });
   const writableRoots = options.write
     ? (options.writableRoots?.length ? [...options.writableRoots] : allowedRoots)
     : [];
@@ -75,10 +79,9 @@ export async function startBackend({
     exposeAbsolutePaths: false,
     geminiProfile: true,
     geminiWritableRoots: writableRoots,
-    visualQaRoots: visualQaFull ? (options.visualQaRoots?.length ? [...options.visualQaRoots] : writableRoots) : undefined,
+    visualQaRoots: visualQa ? (options.visualQaRoots?.length ? [...options.visualQaRoots] : writableRoots) : undefined,
     skillCatalogFile: options.skillCatalogFile,
     skillsDir: resolvedSkillsDir,
-    imageViewer: options.images,
     writeMode: options.write ? "workspace" : "off",
     bashMode: effectiveBashMode,
     bashRuntime: "native-bash",
@@ -96,14 +99,9 @@ export async function startBackend({
     loadPublishedSkills(sharedConfig);
   }
 
-  const visualQa = visualQaConfig ? createVisualQa({ config: visualQaConfig, workspace: options.root }) : undefined;
-  let visualQaRunner: VisualQa | undefined;
-  if (visualQaFull && !visualQa) {
-    if (!options.write) throw new Error("Full Visual QA requires write access.");
-    visualQaRunner = new VisualQa(sharedConfig, (reason, jobId) => {
-      diagnostics.record("visual_qa", reason, jobId);
-    });
-  }
+  const visualQaRunner = visualQa
+    ? new VisualQa(sharedConfig, (reason, jobId) => diagnostics.record("visual_qa", reason, jobId))
+    : undefined;
 
   let vmJobs: GeminiJobs | undefined;
   let codexDebate: GeminiCodexDebate | undefined;
@@ -131,7 +129,7 @@ export async function startBackend({
     }
   } catch (error) {
     await Promise.allSettled([
-      visualQa?.close(), visualQaRunner?.close(),
+      visualQaRunner?.close(),
       vmJobs?.close(), codexDebate?.close(), codexTasks?.close()
     ]);
     throw error;
@@ -161,13 +159,12 @@ export async function startBackend({
       workspaces: allowedRoots.length,
       capabilities: {
         write: options.write,
-        bash_mode: effectiveBashMode,
-        images: options.images,
+        bash_mode: resolveBashMode(),
+        bash_policy: Boolean(bashPolicyPath),
         checkpoints: Boolean(options.checkpoints?.length || options.checkpointStore),
         skills: Boolean(options.skillCatalogFile || options.skillsDir),
         skills_dir: Boolean(options.skillsDir),
-        visual_qa: Boolean(visualQa || visualQaRunner),
-        visual_qa_engine: visualQaRunner ? "full" : visualQa ? "legacy" : "off",
+        visual_qa: Boolean(visualQaRunner),
         codex_debate: Boolean(codexDebate),
         codex_tasks: Boolean(codexTasks),
         git_publish: Boolean(codexTasks?.hasGitPublish),
@@ -200,10 +197,12 @@ export async function startBackend({
     diagnostics.record("mcp", "request");
     const request = new AbortController();
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+    const liveBashMode = resolveBashMode();
     const mcp = createFutureWorkerServer({
       ...options,
+      bashMode: liveBashMode,
+      bashFull: liveBashMode === "full",
       skillsDir: resolvedSkillsDir,
-      visualQa,
       visualQaRunner,
       codexDebate,
       codexTasks,
@@ -245,7 +244,7 @@ export async function startBackend({
     await once(listener, "listening");
   } catch (error) {
     await Promise.allSettled([
-      visualQa?.close(), visualQaRunner?.close(),
+      visualQaRunner?.close(),
       vmJobs?.close(), codexDebate?.close(), codexTasks?.close(), onClose?.()
     ]);
     throw error;
@@ -266,7 +265,7 @@ export async function startBackend({
         listener.closeAllConnections();
       });
       const settled = await Promise.allSettled([
-        quiet, visualQa?.close(), visualQaRunner?.close(),
+        quiet, visualQaRunner?.close(),
         vmJobs?.close(), codexDebate?.close(), codexTasks?.close(), onClose?.()
       ]);
       const failed = settled.find((item): item is PromiseRejectedResult => item.status === "rejected");

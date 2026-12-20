@@ -122,7 +122,6 @@ export interface WorkspaceToolOptions {
   projects: readonly WorkspaceProject[];
   readWorkspaceId: WorkspaceIdSchema;
   mutationWorkspaceId: WorkspaceIdSchema;
-  imagesEnabled: boolean;
   publishedSkills?: PublishedSkills;
   getPublishedSkills?: () => PublishedSkills;
   checkpointStore?: CheckpointJournal;
@@ -136,7 +135,7 @@ export interface WorkspaceToolOptions {
 export function registerWorkspaceTools(
   register: RegisterTool, { config, guard, workspaces }: WorkspaceToolContext, options: WorkspaceToolOptions
 ): void {
-  const { projects, readWorkspaceId, mutationWorkspaceId, imagesEnabled, publishedSkills, getPublishedSkills, checkpointStore,
+  const { projects, readWorkspaceId, mutationWorkspaceId, publishedSkills, getPublishedSkills, checkpointStore,
     visualQaAvailable, debateCapability, codexTaskCapability, validationCapability, hasTool } = options;
   const resolveSkills = (): PublishedSkills | undefined => getPublishedSkills ? getPublishedSkills() : publishedSkills;
 
@@ -162,7 +161,6 @@ export function registerWorkspaceTools(
     return {
       write: { enabled: writeEnabled, available: writeAvailable, ...(denied ? { reason: denied } : {}) },
       bash: { mode: bashMode },
-      images: imagesEnabled,
       checkpoint: {
         enabled: checkpointEnabled,
         available: checkpointAvailable,
@@ -186,7 +184,6 @@ export function registerWorkspaceTools(
     return [
       write,
       `Bash ${capabilities.bash.mode}`,
-      capabilities.images ? "images on" : "images off",
       `checkpoint recording ${label(capabilities.checkpoint)}`,
       capabilities.debate.enabled && `debate ${label(capabilities.debate)}`,
       worker?.enabled && `Codex implementation ${label(worker)}${workerDefaults}`,
@@ -208,7 +205,6 @@ export function registerWorkspaceTools(
         ...project,
         write_access: capabilities.write.available,
         bash_mode: capabilities.bash.mode,
-        image_access: capabilities.images,
         capabilities
       };
     }));
@@ -267,7 +263,7 @@ export function registerWorkspaceTools(
       : workspaces.openWorkspace(selectedRoot, { expectedRoot: args.project !== undefined ? selectedRoot : undefined });
     const capabilities = await workspaceCapabilities(workspace);
     const sections = [
-      `# Workspace\n\nWorkspace: ${workspace.id}\nName: ${path.basename(workspace.root)}\nRoot: ${workspace.root}\nWrite: ${capabilities.write.available}\nBash: ${capabilities.bash.mode}\nImages: ${capabilities.images}`
+      `# Workspace\n\nWorkspace: ${workspace.id}\nName: ${path.basename(workspace.root)}\nRoot: ${workspace.root}\nWrite: ${capabilities.write.available}\nBash: ${capabilities.bash.mode}`
     ];
     let agentsText: string | undefined;
     if (args.include_agents) {
@@ -307,7 +303,6 @@ export function registerWorkspaceTools(
       root: workspace.root,
       write_access: capabilities.write.available,
       bash_mode: capabilities.bash.mode,
-      image_access: capabilities.images,
       capabilities,
       ...(treeText !== undefined && { tree: treeText }),
       ...(agentsText !== undefined && { agents_text: agentsText }),

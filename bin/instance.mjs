@@ -32,7 +32,14 @@ export function acquireServerLease(state) {
 }
 
 function fixedSettings({ root, roots, requireWorkspaceId, skillsConfig, skillsDir, ...settings }) {
-  return settings;
+  // The retired viewer grants nothing now. Older debates with images disabled still require a new binding.
+  // The previous full-engine opt-in is equivalent to the new spelling.
+  const { images, visualQaFull, ...current } = settings;
+  return {
+    ...current,
+    ...(images === false && current.codexDebate && { images: false }),
+    ...(visualQaFull === true && current.visualQa === undefined && { visualQa: true })
+  };
 }
 
 function validateExisting(binding) {

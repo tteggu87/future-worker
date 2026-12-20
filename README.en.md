@@ -40,7 +40,7 @@
 | **Precision Reads & Atomic Edits** | Batch & `outline` mode `read`, SHA-256 preimage-verified `write` / `edit` / multi-file `apply_patch`, automatic secret redaction |
 | **Rollback & Git** | Protected mutation journal with dry-run preview `checkpoint_list` / `checkpoint_restore`, unified `git` (`status`/`diff`/`log`/`impact`), published skills via `load_skill` |
 | **Tiered Bash Execution** | Allowlisted **Safe Bash** (`--bash-safe`, with batch check execution) and full host shell **Full Bash** (`--bash-full`) |
-| **Visual QA & Google Drive** | `run_visual_qa` / `get_latest_visual_qa` / persistent job queue (`list_workspace_jobs`, `get_workspace_job`, `cancel_workspace_job`), Playwright `builtin-web` & `command` adapters, WebP normalization & `diffRatio`, console/overflow `runtimeAudit`, local `view_image` / `inspect_image` |
+| **Visual QA & Google Drive** | `run_visual_qa` / `get_latest_visual_qa` / persistent job queue (`list_workspace_jobs`, `get_workspace_job`, `cancel_workspace_job`), Playwright `builtin-web` and `command` adapters, runtime audit, and Drive links to the overview, diffs, and individual captures |
 | **Operations & Opt-in Extensions** | Bearer-authenticated `/healthz` + JSONL diagnostics, bundled skills (`skills/visual-qa`, `skills/gemini-frontend-design`), opt-in Codex Debate, Codex Tasks (+Git Publish), and isolated VM validation |
 
 ---
@@ -87,16 +87,12 @@ Keep the launcher window open while using Gemini. Press `Ctrl+C` to stop Future 
 
 ## Permission Tiers
 
-<p align="center">
-  <img src="assets/permission-model.webp" alt="Future Worker 4-Tier Permission & Safety Model" width="100%" />
-</p>
-
 | Tier | Mode | Allowed Capabilities | CLI Flags |
 | :---: | --- | --- | --- |
 | **`1`** | **Read-only** *(default)* | Multi-workspace discovery, `tree`, `search`, `inspect_workspace`, batch/outline `read`, `git`, `load_skill` | *(default)* |
-| **`2`** | **Edit + Images** | `write` / `edit` / `apply_patch`, checkpoint rollback, local image inspection (`view_image` / `inspect_image`) | `--write --images` |
-| **`4`** | **Edit + Images + Safe Bash** | Everything in `2` + allowlisted build/test/lint/typecheck checks only *(blocks arbitrary shell)* | `--write --images --bash-safe` |
-| **`3`** | **Edit + Images + Full Bash** | Everything in `2` + unrestricted shell commands as your local account | `--write --images --bash-full` |
+| **`2`** | **Edit files** | `write` / `edit` / `apply_patch`, checkpoint rollback | `--write` |
+| **`4`** | **Edit + Safe Bash** | Everything in `2` plus allowlisted build, test, lint, and typecheck commands | `--write --bash-safe` |
+| **`3`** | **Edit + Full Bash** | Everything in `2` plus unrestricted shell commands as your local account | `--write --bash-full` |
 
 ### Change projects without reconnecting Gemini
 
@@ -111,7 +107,7 @@ npm start -- serve --tailscale --state-dir "/private/operator-state" --write \
 
 Restart normally with the new list thereafter. Ask Gemini to call `list_workspaces`. After a change use the returned `workspace_id` even for a single project. Previous IDs for removed projects no longer work. Project files stay on disk.
 
-A new origin, access level, checkpoint directory or extension configuration still needs a fresh `--state-dir` and enrollment. Use separate connections for different groups of clients.
+A new origin, access level, checkpoint directory or extension configuration still needs a fresh `--state-dir` and enrollment (`--skills-dir` and `--skills-config` can be added or updated without re-enrollment). Use separate connections for different groups of clients.
 
 ---
 
@@ -163,23 +159,35 @@ to fit the target repo's structure, verify with npm test, and summarize all chan
 
 ## Google Drive Visual QA
 
+Start with `--write --visual-qa` to run operator-approved presets and publish captures to Google Drive. The `builtin-web` adapter captures pages in Playwright. The `command` adapter runs an approved project capture command.
+
 <p align="center">
   <img src="assets/visual-qa-loop.webp" alt="Autonomous UI Fix & Visual QA Loop" width="100%" />
 </p>
 
-### Full Visual QA Engine (`--visual-qa-full`)
-Pass `--write --visual-qa-full` to enable the disk-backed Visual QA engine (`builtin-web` Playwright and `command` adapters, WebP normalization, pixel `diffRatio`, console/page/overflow `runtimeAudit`, Drive retention, and `list_workspace_jobs` / `get_workspace_job` / `cancel_workspace_job`). `playwright` and `sharp` are optional dependencies; without `sharp`, captures fall back gracefully to zero-dep WebP validation and hash diffing.
+### Set up Visual QA
 
-### Script-Based Legacy Visual QA (`--visual-qa-config`)
-For single-workspace script capture using the [visual QA example](examples/visual-qa/):
-
-1. Run `npm ci && npm run build`, then `npm start -- visual-qa-init` to create a private config directory.
-2. Create a `future-worker` folder in Google Drive, install [rclone 1.67+](https://rclone.org/install/), and run `rclone config --config "/abs/path/rclone.conf"` to configure a `gdrive` remote.
-3. Save `visual-qa.json` (mode `600` on macOS) and launch with tier `3` and a fresh `--state-dir`:
+1. Run `npm ci && npm run build` in the Future Worker repository. For `builtin-web`, install Chromium there with `npx playwright install chromium`.
+2. Create a `future-worker` folder in Google Drive and copy the ID after `/folders/` in its URL. Install rclone 1.67 or later and configure a `gdrive` remote with `rclone config --config "/abs/path/rclone.conf"`. Store the file outside all workspaces with mode `600` on macOS. [Install rclone](https://rclone.org/install/)
+3. Run the commands below. `visual-qa-init` saves the Drive binding and a desktop and mobile `builtin-web` preset under `~/.future-worker`. Its output checks rclone, Playwright, Chromium, and `sharp`.
 
 ```sh
-npm start -- setup --visual-qa-config "/abs/path/visual-qa.json" --state-dir "/abs/path/new-oauth-state"
+npm start -- visual-qa-init --workspace "/abs/path/project" \
+  --remote gdrive:future-worker --folder-id "DRIVE_FOLDER_ID" \
+  --rclone-config "/abs/path/rclone.conf" --non-interactive
+
+npm start -- serve --workspace "/abs/path/project" --tailscale --write --visual-qa
 ```
+
+When adding Visual QA to an existing connection, enroll Gemini with a fresh `--state-dir`. If you bring your own HTTPS proxy with `--origin`, give OAuth a separate `--state-dir` from the Visual QA settings. To try the workflow on a sample site, use the example project as the workspace. [Visual QA example](examples/visual-qa/)
+
+### Review the results
+
+Call `run_visual_qa` without `preset` to list approved presets, then submit a named preset. The call waits up to 25 seconds by default. If the job is still running, pass the returned job ID to `get_workspace_job`. The completed response gives you a `Drive path` and clickable links to the folder and individual captures.
+
+- Open `00-overview-<project>.webp` for the resolutions, change status, and runtime issues across all shots.
+- When a changed shot includes `diff-<shot>.webp`, open it to compare the before and after captures and see the highlighted changes. Overview and diff images require `sharp`.
+- Check `runtimeAudit` for console errors, page errors, and horizontal overflow. To have Gemini inspect pixels, attach the relevant WebP files from Drive. Call `get_latest_visual_qa` to reopen the last published run without recapturing.
 
 ---
 
@@ -194,13 +202,13 @@ npm ci && npm run build
 npm start -- serve \
   --workspace "/abs/path/project-a" \
   --workspace "/abs/path/project-b" \
-  --tailscale --write --images --bash-safe \
+  --tailscale --write --bash-safe \
   --checkpoint-dir "/abs/path/private-checkpoints"
 
 npm start -- enroll --tailscale --redirect-uri "PASTE_GEMINI_REDIRECT_URI"
 
 # Or bring your own HTTPS proxy forwarding to http://127.0.0.1:8798
-npm start -- serve --workspace "/abs/path/project" --origin https://worker.example.com --write --images --bash-safe
+npm start -- serve --workspace "/abs/path/project" --origin https://worker.example.com --write --bash-safe
 npm start -- enroll --origin https://worker.example.com --redirect-uri "PASTE_GEMINI_REDIRECT_URI"
 ```
 
@@ -211,6 +219,7 @@ All extensions require private operator-owned JSON configs stored outside worksp
 | CLI Flag | Capability |
 | --- | --- |
 | `--checkpoint-dir PATH` | Rollback journal (`checkpoint_list`, `checkpoint_restore`); auto-isolated per workspace |
+| `--skills-dir PATH` | Global skills directory (e.g. `~/.agents/skills`) loaded on explicit `load_skill` calls with zero-pollution pull, hot reload, fuzzy name matching, and `$FW_SKILLS_DIR` in Bash *(no OAuth re-enrollment)* |
 | `--skills-config PATH` | Published workspace skill catalog (bundled: `skills/visual-qa/`, `skills/gemini-frontend-design/`) |
 | `--diagnostics-log PATH` | Secret-redacted JSONL diagnostics alongside Bearer-authenticated `/healthz` |
 | `--codex-debate-config PATH` | Read-only second-opinion code & screenshot review (`codex_debate`, `get_codex_debate`, `cancel_codex_debate`) |

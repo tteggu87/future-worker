@@ -1,8 +1,4 @@
-import fsp from "node:fs/promises";
-import { fileDigest, readFileImage } from "./fileImages.js";
-import type { WorkspaceConfig } from "./config.js";
-import type { Workspace } from "./guard.js";
-import { WorkspaceError, PathGuard } from "./guard.js";
+import { WorkspaceError } from "./guard.js";
 
 export interface WorkspaceImage {
   path: string;
@@ -116,31 +112,4 @@ export function identifyImage(buffer: Buffer): Pick<WorkspaceImage, "mimeType" |
     return { mimeType: "image/webp", ...webpDimensions(buffer) };
   }
   throw new WorkspaceError("Unsupported image format. Use PNG, JPEG, GIF, or WebP.");
-}
-
-export async function viewWorkspaceImage(
-  config: WorkspaceConfig,
-  guard: PathGuard,
-  workspace: Workspace,
-  filePath: string,
-  maxBytes?: number
-): Promise<WorkspaceImage> {
-  const resolved = guard.resolve(workspace, filePath);
-  const limit = Math.min(2_000_000, maxBytes ?? Math.max(config.maxReadBytes, 1_000_000));
-  const canonical = await fsp.realpath(resolved.absPath);
-  guard.resolve(workspace, canonical);
-  const image = await readFileImage(canonical, limit, resolved.relPath);
-  if (!image || await fsp.realpath(resolved.absPath) !== canonical) {
-    throw new WorkspaceError(`Image changed while reading: ${resolved.relPath}.`);
-  }
-  guard.resolve(workspace, canonical);
-  const buffer = image.data;
-  const identified = identifyImage(buffer);
-  return {
-    path: resolved.relPath,
-    ...identified,
-    bytes: buffer.byteLength,
-    sha256: fileDigest(buffer),
-    data: buffer.toString("base64")
-  };
 }

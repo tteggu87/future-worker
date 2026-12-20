@@ -3,10 +3,10 @@ import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 
 const permissions = {
-  '1': { write: false, bashFull: false, images: false },
-  '2': { write: true, bashFull: false, images: true },
-  '3': { write: true, bashFull: true, images: true },
-  '4': { write: true, bashMode: 'safe', bashFull: false, images: true }
+  '1': { write: false, bashFull: false },
+  '2': { write: true, bashFull: false },
+  '3': { write: true, bashFull: true },
+  '4': { write: true, bashMode: 'safe', bashFull: false }
 };
 
 function stripQuotes(value) {
@@ -48,9 +48,9 @@ export async function runSetup({ start, enroll, input = process.stdin, output = 
 
     say('\nWorkspace access');
     say('  1  Read, search, and browse (default)');
-    say('  2  Read, edit, and view screenshots');
-    say('  3  Edit, view screenshots, and run full Bash as your local account');
-    say('  4  Edit, view screenshots, and run safe allowlisted Bash checks');
+    say('  2  Read and edit files');
+    say('  3  Edit files and run full Bash as your local account');
+    say('  4  Edit files and run safe allowlisted Bash checks');
     let access;
     while (!access) {
       const selected = (await ask('Choose 1, 2, or 3 (or 4 for safe Bash) [1]: ')).trim() || '1';

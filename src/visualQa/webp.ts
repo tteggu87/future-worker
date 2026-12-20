@@ -5,8 +5,9 @@ import path from "node:path";
 import { z } from "zod";
 import { WorkspaceError } from "../guard.js";
 import { identifyImage } from "../imageOps.js";
+import type { VisualDriveAsset } from "./driveRclone.js";
 import {
-  MAX_VISUAL_BYTES, MAX_VISUAL_DIMENSION, MAX_VISUAL_PIXELS, MAX_VISUAL_SHOTS, VISUAL_QUALITY,
+  MAX_OVERVIEW_BYTES, MAX_VISUAL_BYTES, MAX_VISUAL_DIMENSION, MAX_VISUAL_PIXELS, MAX_VISUAL_SHOTS, VISUAL_QUALITY,
   visualIdSchema, visualShotAuditSchema, visualViewportSchema,
   type VisualAsset, type VisualPreset, type VisualShotMetadata
 } from "./types.js";
@@ -15,17 +16,16 @@ const MAX_CAPTURE_BYTES = 4 * 1024 * 1024;
 const MAX_MANIFEST_BYTES = 64 * 1024;
 const MAX_STAGING_ENTRIES = 64;
 const MANIFEST_NAME = "capture-manifest.json";
+const QUALITY_LEVELS = [VISUAL_QUALITY, 75, 65, 55, 45];
+const artifactName = /^(?:00-overview|diff)-[a-z0-9][a-z0-9_-]{0,95}\.webp$/;
 
-type SharpFn = (input: Buffer, options?: Record<string, unknown>) => {
-  toColourspace(space: string): any;
-  webp(options?: { quality?: number }): { toBuffer(): Promise<Buffer> };
-};
+type SharpFactory = typeof import("sharp").default;
 
-async function loadOptionalSharp(): Promise<SharpFn | undefined> {
+export async function loadOptionalSharp(): Promise<SharpFactory | undefined> {
   try {
     const moduleName = "sharp";
     const mod = await import(moduleName);
-    return (mod.default ?? mod) as SharpFn;
+    return (mod.default ?? mod) as SharpFactory;
   } catch {
     return undefined;
   }
@@ -37,6 +37,7 @@ const captureManifestSchema = z.strictObject({
     id: visualIdSchema,
     fileName: z.string().max(101).optional(),
     viewport: visualViewportSchema.optional(),
+    fullPage: z.boolean().optional(),
     audit: visualShotAuditSchema.optional(),
     routeId: visualIdSchema.optional()
   })).min(1).max(MAX_VISUAL_SHOTS)
@@ -71,11 +72,14 @@ export function visualWebpDimensions(bytes: Buffer): { width: number; height: nu
 }
 
 export async function decodeVisualWebp(bytes: Buffer): Promise<{ data: Buffer; width: number; height: number }> {
-  const { width, height } = visualWebpDimensions(bytes);
   const sharp = await loadOptionalSharp();
   if (!sharp) {
     throw new WorkspaceError("Visual WebP pixel decoding requires the optional 'sharp' package (npm install sharp).", "sharp_unavailable");
   }
+  return decodePixels(sharp, bytes, visualWebpDimensions(bytes));
+}
+
+async function decodePixels(sharp: SharpFactory, bytes: Buffer, { width, height }: { width: number; height: number }) {
   let decoded: { data: Buffer; info: { width: number; height: number; channels: number } };
   try {
     decoded = await sharp(bytes, { failOn: "warning", limitInputPixels: MAX_VISUAL_PIXELS })
@@ -160,12 +164,48 @@ export async function readNormalizedWebp(filename: string, asset: VisualAsset, s
       !visualIdSchema.safeParse(asset.id).success) {
     throw new WorkspaceError("Visual cache filename does not match the shot ID.");
   }
+  return readVerifiedWebp(filename, asset, MAX_VISUAL_BYTES, signal);
+}
+
+async function readVerifiedWebp(filename: string, asset: VisualDriveAsset, maxBytes: number, signal: AbortSignal) {
   const staging = await ownedStagingDirectory(path.dirname(filename));
-  const { bytes } = await safeStagedRead(staging, asset.fileName, MAX_VISUAL_BYTES, signal);
+  const { bytes } = await safeStagedRead(staging, asset.fileName, maxBytes, signal);
   if (bytes.length !== asset.bytes || createHash("sha256").update(bytes).digest("hex") !== asset.sha256) {
     throw new WorkspaceError("Visual cache file differs from the recorded asset.");
   }
   return bytes;
+}
+
+export function readVisualArtifact(filename: string, asset: VisualDriveAsset, signal: AbortSignal): Promise<Buffer> {
+  if (!artifactName.test(asset.fileName) || path.basename(filename) !== asset.fileName) {
+    throw new WorkspaceError("Invalid Visual QA artifact filename.");
+  }
+  return readVerifiedWebp(filename, asset, MAX_OVERVIEW_BYTES, signal);
+}
+
+export async function writeVisualArtifact(filename: string, bytes: Buffer, signal: AbortSignal): Promise<VisualDriveAsset> {
+  const fileName = path.basename(filename);
+  if (!artifactName.test(fileName) || bytes.length > MAX_OVERVIEW_BYTES) {
+    throw new WorkspaceError("Invalid Visual QA artifact filename or size.");
+  }
+  visualWebpDimensions(bytes);
+  signal.throwIfAborted();
+  const staging = await ownedStagingDirectory(path.dirname(filename));
+  const temporary = path.join(staging.path, `.artifact-${randomUUID()}.tmp`);
+  const handle = await fs.open(temporary, "wx", 0o600);
+  try {
+    try {
+      await handle.writeFile(bytes, { signal });
+    } finally {
+      await handle.close();
+    }
+    await assertStagingDirectory(staging);
+    signal.throwIfAborted();
+    await fs.link(temporary, path.join(staging.path, fileName));
+  } finally {
+    await fs.rm(temporary, { force: true });
+  }
+  return { fileName, bytes: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") };
 }
 
 async function readCaptureMetadata(staging: StagingDirectory, actualShots: Set<string>, signal: AbortSignal) {
@@ -248,33 +288,38 @@ export async function normalizeVisualAssets({ directory, expectedShots, adapter,
   const assets: VisualAsset[] = [];
   for (const id of shotIds) {
     const fileName = `${id}.webp`;
-    const source = await safeStagedRead(staging, fileName, adapter === "command" ? MAX_CAPTURE_BYTES : MAX_VISUAL_BYTES, signal);
+    const source = await safeStagedRead(staging, fileName, MAX_CAPTURE_BYTES, signal);
     const { width, height } = visualWebpDimensions(source.bytes);
     const details = metadata?.[id] ?? manifest?.get(id);
-    const viewport = details?.viewport ?? { name: id, width, height, deviceScaleFactor: 1 };
-    if (viewport.width !== width || viewport.height !== height || viewport.deviceScaleFactor !== 1) {
+    const declared = details?.viewport;
+    if (declared && (declared.width !== width || declared.deviceScaleFactor !== 1 ||
+        (details.fullPage ? height < declared.height : height !== declared.height))) {
       throw new WorkspaceError(`Visual shot ${id} does not match its declared DPR 1 viewport.`);
     }
+    const viewport = { name: declared?.name ?? id, width, height, deviceScaleFactor: 1 as const };
     let image: Buffer = source.bytes;
-    if (adapter === "command" && sharp) {
-      const { data } = await decodeVisualWebp(source.bytes);
-      image = await sharp(data, { raw: { width, height, channels: 4 } }).webp({ quality: VISUAL_QUALITY }).toBuffer();
-    }
-    signal.throwIfAborted();
-    if (image.length > MAX_VISUAL_BYTES) {
-      throw new WorkspaceError(
-        adapter === "command" && !sharp
-          ? `Visual shot ${id} exceeds 256 KiB and optional 'sharp' is not installed to re-encode it (install sharp or reduce capture size).`
-          : `Visual shot ${id} exceeds 256 KiB at quality ${VISUAL_QUALITY}.`
-      );
-    }
-    if (adapter === "command" && sharp) {
+    let quality = VISUAL_QUALITY;
+    if (sharp && (adapter === "command" || image.length > MAX_VISUAL_BYTES)) {
+      const { data } = await decodePixels(sharp, source.bytes, { width, height });
+      const encoder = sharp(data, { raw: { width, height, channels: 4 } });
+      for (const level of QUALITY_LEVELS) {
+        signal.throwIfAborted();
+        image = await encoder.webp({ quality: level }).toBuffer();
+        quality = level;
+        if (image.length <= MAX_VISUAL_BYTES) break;
+      }
+      if (image.length > MAX_VISUAL_BYTES) throw new WorkspaceError(`Visual shot ${id} exceeds 1 MiB at WebP quality ${quality}.`);
+      signal.throwIfAborted();
       visualWebpDimensions(image);
       await replaceNormalizedFile(staging, fileName, source.identity, image);
+    } else if (image.length > MAX_VISUAL_BYTES) {
+      throw new WorkspaceError(`Visual shot ${id} exceeds 1 MiB. Install optional 'sharp' to re-encode it or reduce the capture size.`);
     }
+    signal.throwIfAborted();
     assets.push({
-      id, fileName, viewport, bytes: image.length, quality: VISUAL_QUALITY,
+      id, fileName, viewport, bytes: image.length, quality,
       sha256: createHash("sha256").update(image).digest("hex"), changed: true,
+      ...(details?.fullPage !== undefined && { fullPage: details.fullPage }),
       ...(details?.audit && { audit: details.audit }), ...(details?.routeId && { routeId: details.routeId })
     });
   }

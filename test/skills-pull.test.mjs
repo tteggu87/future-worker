@@ -147,7 +147,6 @@ test('Zero-Pollution Pull: global --skills-dir, workspace override, optional wor
     roots: [wsA, wsB],
     write: true,
     bashFull: true,
-    images: false,
     skillsDir,
     skillCatalogFile: catalogPath
   });
@@ -298,7 +297,6 @@ test('Hot Reload: adding, editing, and removing skills in --skills-dir and --ski
     root: ws,
     write: false,
     bashFull: false,
-    images: false,
     skillsDir,
     skillCatalogFile: catalogPath
   });

@@ -22,7 +22,7 @@ async function fixture(t, scanLimit) {
     await backend?.close();
     await rm(root, { recursive: true, force: true });
   });
-  backend = await startBackend({ root, write: false, bashFull: false, images: false });
+  backend = await startBackend({ root, write: false, bashFull: false });
   await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${backend.port}/mcp`), {
     requestInit: { headers: { Authorization: `Bearer ${backend.token}` } }
   }));

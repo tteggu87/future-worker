@@ -75,7 +75,7 @@ test('launcher picks explicit permissions and enrolls Gemini in the same termina
   await screen.answer('Paste the Gemini redirect URI', redirectUri);
   await screen.waitFor('Press Ctrl+C to stop.');
   assert.deepEqual(called, [
-    { workspace: project, write: true, bashFull: true, images: true, publicPort: 8443 },
+    { workspace: project, write: true, bashFull: true, publicPort: 8443 },
     { origin: runtime.worker.origin, stateDir: runtime.worker.stateDir, redirectUri }
   ]);
   assert.match(screen.transcript, /fixture\.example\.test:8443\/mcp/);
@@ -92,7 +92,7 @@ test('launcher defaults to read-only and reports Funnel failure during enrollmen
     ...screen,
     start({ signal, ...input }) {
       assert.equal(signal.aborted, false);
-      assert.deepEqual(input, { workspace: project, write: false, bashFull: false, images: false, publicPort: 443 });
+      assert.deepEqual(input, { workspace: project, write: false, bashFull: false, publicPort: 443 });
       return runtime.worker;
     },
     enroll() { assert.fail('No enrollment was requested.'); }

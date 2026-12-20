@@ -4,6 +4,7 @@ import path from "node:path";
 import { z } from "zod";
 import { readGeminiPrivateFile } from "../extensions/geminiJobState.js";
 import { WorkspaceError } from "../guard.js";
+import { codexProHome } from "../profileStore.js";
 import { captureVisualCommandOutput } from "./process.js";
 
 const id = /^[a-zA-Z0-9_-]{5,200}$/;
@@ -12,7 +13,9 @@ const remoteName = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const folderMime = "application/vnd.google-apps.folder";
 const maxJsonBytes = 512 * 1024;
 const maxListingBytes = 4 * 1024 * 1024;
-const bindingSchema = z.strictObject({
+const bindingTtlMs = 5 * 60_000;
+const checkedBindings = new Map<string, number>();
+export const visualDriveBindingSchema = z.strictObject({
   schemaVersion: z.literal(1),
   sink: z.literal("gdrive-rclone"),
   remote: z.string().max(512).refine(value => {
@@ -21,10 +24,11 @@ const bindingSchema = z.strictObject({
       folderPath!.split("/").every(piece => safeName.test(piece) && !piece.includes("."));
   }),
   folderId: z.string().regex(id).refine(value => value !== "appDataFolder"),
+  rcloneConfig: z.string().min(1).max(4096).refine(value => path.isAbsolute(value), "Use an absolute rclone config path.").optional(),
   defaultRetention: z.int().min(1).max(50).default(5)
 });
 
-export type VisualDriveBinding = z.infer<typeof bindingSchema>;
+export type VisualDriveBinding = z.infer<typeof visualDriveBindingSchema>;
 export type VisualDriveFile = { id: string; bytes: Buffer };
 export type VisualDriveAsset = { fileName: string; bytes: number; sha256: string };
 
@@ -67,13 +71,13 @@ function inWorkspace(filename: string, roots: readonly string[]): boolean {
 export function loadVisualDriveBinding(filename: string): VisualDriveBinding {
   try {
     const bytes = readGeminiPrivateFile(filename, 16 * 1024, () => fail("Visual Drive binding permissions are invalid."), 0o600);
-    return bindingSchema.parse(JSON.parse(bytes));
+    return visualDriveBindingSchema.parse(JSON.parse(bytes));
   } catch {
     throw fail("Visual Drive binding is missing or invalid. Use a private, operator-owned binding.json.");
   }
 }
 
-function selectExecutable(roots: readonly string[]): string {
+export function findVisualRcloneExecutable(roots: readonly string[]): string {
   const filename = process.platform === "win32" ? "rclone.exe" : "rclone";
   for (const entry of (process.env.PATH ?? "").split(path.delimiter).filter(path.isAbsolute)) {
     try {
@@ -312,7 +316,7 @@ class RcloneDrive implements VisualDriveSink {
       if (file.sha256Checksum) {
         if (file.sha256Checksum.toLowerCase() !== asset.sha256) throw fail("Visual Drive asset SHA-256 did not match.");
       } else {
-        const bytes = fs.readFileSync(path.join(directory, asset.fileName));
+        const bytes = await this.run(["cat", this.remote + asset.fileName, ...this.scope(parentId)], signal, asset.bytes);
         verifyBytes(file, bytes);
         if (digest(bytes) !== asset.sha256) throw fail("Visual Drive asset SHA-256 did not match.");
       }
@@ -342,16 +346,56 @@ class RcloneDrive implements VisualDriveSink {
   }
 }
 
-export async function connectVisualRcloneDrive(binding: VisualDriveBinding, roots: readonly string[],
-                                               signal: AbortSignal, stateDirectory: string): Promise<VisualDriveSink> {
-  const binary = selectExecutable(roots);
+export async function findVisualRcloneConfig(binding: VisualDriveBinding, roots: readonly string[],
+                                            signal: AbortSignal, stateDirectory: string, futureWorkerHome: string,
+                                            binary?: string): Promise<string> {
+  signal.throwIfAborted();
   const env = rcloneEnvironment();
-  const config = env.RCLONE_CONFIG ?? (await command(binary, env, stateDirectory)(["config", "file"], signal, 16 * 1024))
-    .toString("utf8").trim().split(/\r?\n/).at(-1) ?? "";
-  const filename = privateConfig(config, roots);
+  const configured = binding.rcloneConfig ?? env.RCLONE_CONFIG;
+  if (configured !== undefined) return privateConfig(configured, roots);
+  const local = path.join(futureWorkerHome, "visual-drive", "rclone.conf");
+  if (fs.lstatSync(local, { throwIfNoEntry: false })) return privateConfig(local, roots);
+  const run = command(binary ?? findVisualRcloneExecutable(roots), env, stateDirectory);
+  const output = await run(["config", "file"], signal, 16 * 1024);
+  const config = output.toString("utf8").trim().split(/\r?\n/).at(-1) ?? "";
+  return privateConfig(config, roots);
+}
+
+export async function connectVisualRcloneDrive(binding: VisualDriveBinding, roots: readonly string[],
+                                               signal: AbortSignal, stateDirectory: string,
+                                               futureWorkerHome = codexProHome()): Promise<VisualDriveSink> {
+  signal.throwIfAborted();
+  const binary = findVisualRcloneExecutable(roots);
+  const filename = await findVisualRcloneConfig(binding, roots, signal, stateDirectory, futureWorkerHome, binary);
+  const env = rcloneEnvironment();
   delete env.RCLONE_CONFIG;
   const remote = binding.remote.split(":")[0] + ":";
   const drive = new RcloneDrive(remote, command(binary, env, stateDirectory, ["--config", filename]));
-  await drive.checkBinding(binding, signal);
-  return drive;
+  const cacheKey = `${binary}\0${filename}\0${binding.remote}\0${binding.folderId}`;
+  const now = Date.now();
+  if ((checkedBindings.get(cacheKey) ?? 0) <= now) {
+    for (const [key, expires] of checkedBindings) {
+      if (expires <= now) checkedBindings.delete(key);
+    }
+    await drive.checkBinding(binding, signal);
+    checkedBindings.set(cacheKey, Date.now() + bindingTtlMs);
+  }
+  const invalidateOnFailure = <Args extends unknown[], Result>(operation: (...args: Args) => Promise<Result>) =>
+    async (...args: Args): Promise<Result> => {
+      try {
+        return await operation.apply(drive, args);
+      } catch (error) {
+        checkedBindings.delete(cacheKey);
+        throw error;
+      }
+    };
+  return {
+    folder: invalidateOnFailure(drive.folder),
+    ensureFolder: invalidateOnFailure(drive.ensureFolder),
+    read: invalidateOnFailure(drive.read),
+    write: invalidateOnFailure(drive.write),
+    uploadAssets: invalidateOnFailure(drive.uploadAssets),
+    moveFolder: invalidateOnFailure(drive.moveFolder),
+    trashFolder: invalidateOnFailure(drive.trashFolder)
+  };
 }

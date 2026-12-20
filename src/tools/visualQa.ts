@@ -3,24 +3,43 @@ import { GEMINI_OPERATION_ID } from "../extensions/geminiJobQueue.js";
 import { geminiJobStatusSchema, type GeminiJobResult } from "../extensions/geminiJobState.js";
 import { WorkspaceError, type Workspace, type WorkspaceManager } from "../guard.js";
 import { VISUAL_JOB_ID, type VisualQa } from "../visualQa/runner.js";
-import { MAX_VISUAL_SHOTS, visualIdSchema, type VisualResult } from "../visualQa/types.js";
+import { MAX_VISUAL_SHOTS, visualIdSchema, type VisualAsset, type VisualResult } from "../visualQa/types.js";
 import { HANDOFF_WRITE_ANNOTATIONS, READ_ONLY_ANNOTATIONS, WORKSPACE_ID_DESCRIPTION, textResult, type RegisterTool } from "./contracts.js";
 import { clampedJobWait, isPending, jobIssueText, jobProgressText, jobSubmissionText, waitSignal } from "./jobWait.js";
 
+const percent = new Intl.NumberFormat("en", { style: "percent", maximumFractionDigits: 1 });
+
+function shotText(asset: VisualAsset): string {
+  const { id, viewport, audit, changed, diffRatio, diffReason, driveUrl, driveFileId, diffDriveUrl } = asset;
+  const status = !changed ? "unchanged" : typeof diffRatio === "number" ? `changed ${percent.format(diffRatio)}`
+    : diffReason === "no_baseline" ? "new" : "changed";
+  const url = driveUrl ?? (driveFileId && `https://drive.google.com/file/d/${driveFileId}/view`);
+  const issues = [
+    audit?.consoleErrors && "console errors",
+    audit?.pageErrors && "page errors",
+    audit?.overflowX && "horizontal overflow"
+  ].filter(Boolean).join(", ");
+  return `- ${id} (${viewport.width}×${viewport.height}) · ${status}` +
+    (issues ? ` · ${issues}` : "") + (url ? ` → ${url}` : "") +
+    (diffDriveUrl ? ` (Diff: ${diffDriveUrl})` : "");
+}
+
 function visualText(result: VisualResult): string {
-  const { project, suite, runId, drive, runtimeAudit } = result;
+  const { project, suite, runFolder, drive, runtimeAudit } = result;
+  const changed = result.assets.filter(asset => asset.changed);
+  const unchanged = result.assets.filter(asset => !asset.changed);
   return [
-    `Visual QA ${project}/${suite} · ${runId}`,
-    drive.status === "published" ? `Published Drive folder ID: ${drive.folderId}; manifest file ID: ${drive.manifestFileId}; latest file ID: ${drive.latestFileId}. Retention: ${drive.retention.status}.` : "Drive publication skipped.",
+    `Visual QA ${project}/${suite} · ${runFolder}`,
+    ...(drive.status === "published" ? [
+      `Drive folder: ${drive.folderUrl}`,
+      ...(drive.drivePath ? [`Drive path: ${drive.drivePath}`] : []),
+      ...(drive.overviewUrl ? [`Overview (1-image summary): ${drive.overviewUrl}`] : []),
+      ...(drive.retention.status === "pending" ? ["Drive retention cleanup pending."] : [])
+    ] : ["Drive publication skipped."]),
     runtimeAudit.status === "unavailable" ? "Runtime audit unavailable." :
       `Runtime audit: ${runtimeAudit.consoleErrors} console errors, ${runtimeAudit.pageErrors} page errors, horizontal overflow: ${runtimeAudit.overflowXRoutes.join(", ") || "none"}.`,
-    ...result.assets.map(asset => {
-      const audit = asset.audit;
-      const flags = audit && (audit.consoleErrors || audit.pageErrors || audit.overflowX) ? ", runtime audit issue" : "";
-      const ratio = asset.diffRatio == null ? "" : `, diffRatio ${asset.diffRatio}`;
-      return `- ${asset.id} ${asset.viewport.width}×${asset.viewport.height} · ${asset.changed ? "changed" : "unchanged"}${ratio}${flags}` +
-        (asset.driveFileId ? ` · Drive file ID ${asset.driveFileId}` : "");
-    })
+    "", `Changed shots (${changed.length}):`, ...changed.map(shotText),
+    "", `Unchanged shots (${unchanged.length}):`, ...unchanged.map(shotText)
   ].join("\n");
 }
 
@@ -60,11 +79,11 @@ export function registerVisualQaTools(
   const selection = z.array(visualIdSchema).min(1).max(MAX_VISUAL_SHOTS).optional();
   register("run_visual_qa", {
     title: "Run Visual QA",
-    description: "List operator-approved capture presets by omitting preset. Submit a named preset to capture WebP assets. Reuse operation_id to recover the same submission. Poll get_workspace_job for results and Drive file IDs.",
+    description: "Omit preset to list operator-approved captures. Run a named preset to publish screenshots to Google Drive and get links to the folder, overview, shot images, and available visual diffs. Reuse operation_id to recover the same submission. Use get_workspace_job if the run is still pending.",
     annotations: { ...HANDOFF_WRITE_ANNOTATIONS, destructiveHint: true, openWorldHint: true },
     inputSchema: { workspace_id, preset: visualIdSchema.optional(), shots: selection, routes: selection,
       force_build: z.boolean().optional(), publish: z.boolean().optional().describe("Defaults to true. Set false for a local capture check."),
-      operation_id: z.string().regex(GEMINI_OPERATION_ID).optional(), wait_ms: clampedJobWait(backend.waitLimit) }
+      operation_id: z.string().regex(GEMINI_OPERATION_ID).optional(), wait_ms: clampedJobWait(backend.waitLimit, backend.waitLimit) }
   }, async (args, signal) => {
     const workspace = workspaces.getWorkspace(args.workspace_id);
     if (!args.preset) {
@@ -77,15 +96,16 @@ export function registerVisualQaTools(
     }
     const submitted = backend.submit(workspace, args);
     if (!("job_id" in submitted)) return textResult(jobSubmissionText(submitted, "Visual QA", "get_workspace_job"), { ...submitted });
-    const job = args.wait_ms && isPending(submitted)
-      ? { ...await backend.wait(workspace, submitted.job_id, args.wait_ms, waitSignal(requestSignal, signal)),
+    const waitMs = args.wait_ms ?? backend.waitLimit;
+    const job = waitMs && isPending(submitted)
+      ? { ...await backend.wait(workspace, submitted.job_id, waitMs, waitSignal(requestSignal, signal)),
         ...(submitted.duplicate && { duplicate: true as const }) }
       : submitted;
     return visualJobResult(job);
   });
   register("get_latest_visual_qa", {
     title: "Get Latest Published Visual QA",
-    description: "Read the last published Visual QA result and original Drive file IDs from local state without recapturing. Omit suite for the most recently published suite in the workspace.",
+    description: "Read the last published Visual QA result and its Drive links from local state without recapturing. Omit suite for the most recently published suite in the workspace.",
     annotations: READ_ONLY_ANNOTATIONS,
     inputSchema: { workspace_id, suite: visualIdSchema.optional() }
   }, args => {

@@ -17,12 +17,13 @@ import { captureBuiltinWeb } from "./builtinWebAdapter.js";
 import { captureCommand } from "./commandAdapter.js";
 import { diffVisualAsset } from "./diff.js";
 import { VisualPublicationPending, VisualPublisher } from "./drivePublisher.js";
-import type { ConnectVisualDrive } from "./driveRclone.js";
+import type { ConnectVisualDrive, VisualDriveAsset } from "./driveRclone.js";
+import { generateOverviewContactSheet } from "./overview.js";
 import { recoverVisualProcesses, resolveVisualExecutable, runVisualCommand, visualProcessEnvironment, VISUAL_CLEANUP_UNCONFIRMED } from "./process.js";
 import { visualManifest, visualResultSchema, type VisualAsset, type VisualPreset, type VisualResult, type VisualStage } from "./types.js";
 import { normalizeVisualAssets } from "./webp.js";
 
-export const VISUAL_WAIT_MAX_MS = 12_000;
+export const VISUAL_WAIT_MAX_MS = 25_000;
 export const VISUAL_JOB_ID = /^visual_[A-Za-z0-9_-]{43}$/;
 const OUTPUT_DIR_NAMES = new Set(["dist", "build", ".next"]);
 const generatedGlobs = new Set(DEFAULT_BLOCKED_GLOBS.filter(glob => glob.split("/").some(part => OUTPUT_DIR_NAMES.has(part))));
@@ -270,17 +271,34 @@ export class VisualQa {
     return this.publisher.latest(profileIdForRoot(workspace.root), suite);
   }
 
+  private async buildCommand(cmd: readonly string[], cwd: string): Promise<string[]> {
+    if (process.platform !== "win32" || cmd.length !== 3 || cmd[0] !== "npm" || cmd[1] !== "run" || cmd[2] !== "build") {
+      return [await resolveVisualExecutable(cmd[0]!, cwd), ...cmd.slice(1)];
+    }
+    const node = await resolveVisualExecutable(process.execPath, cwd);
+    const expected = path.join(path.dirname(node), "node_modules", "npm", "bin", "npm-cli.js");
+    const npm = await fsp.realpath(expected).catch(() => undefined);
+    if (!npm || path.relative(expected, npm) || !(await fsp.stat(npm)).isFile() ||
+        this.config.allowedRoots.some(root => isSubpath(node, root) || isSubpath(npm, root))) {
+      throw new WorkspaceError("Visual QA requires the npm CLI bundled with the host Node.js installation to run npm build on Windows.");
+    }
+    return [node, npm, "run", "build"];
+  }
+
   private async build(request: VisualRequest, workspace: Workspace, cwd: string, jobDir: string, key: string, signal: AbortSignal) {
     const { build } = request.preset;
     if (!build) {
       if (request.forceBuild) throw new WorkspaceError("This Visual QA preset has no build command.");
       return false;
     }
-    const executable = await resolveVisualExecutable(build.cmd[0]!, cwd);
+    const command = await this.buildCommand(build.cmd, cwd);
+    const executable = command[0]!;
     const stat = await fsp.stat(executable);
+    const npmStat = command[1] !== build.cmd[1] ? await fsp.stat(command[1]!) : undefined;
     const input = build.fingerprintPaths && await treeFingerprint(workspace, this.guard, build.fingerprintPaths, signal);
     const fingerprint = input && createHash("sha256").update(JSON.stringify({ input, cwd: request.preset.cwd,
       cmd: build.cmd, outputPaths: build.outputPaths, executable, identity: [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs],
+      ...(npmStat && { npmCli: [command[1], npmStat.dev, npmStat.ino, npmStat.size, npmStat.mtimeMs, npmStat.ctimeMs] }),
       env: visualProcessEnvironment(cwd, "<private>"), platform: process.platform, arch: process.arch, node: process.version })).digest("hex");
     const receipt = path.join(this.buildState, `${key}-${request.presetId}.json`);
     if (fingerprint && build.outputPaths && !request.forceBuild) {
@@ -289,7 +307,7 @@ export class VisualQa {
       if (saved && saved.data.toString() === `${fingerprint}\n${before}`) return true;
     }
     await fsp.rm(receipt, { force: true });
-    await runVisualCommand([executable, ...build.cmd.slice(1)], { cwd, signal, processStateDir: jobDir });
+    await runVisualCommand(command, { cwd, signal, processStateDir: jobDir });
     if (fingerprint && build.outputPaths && build.fingerprintPaths) {
       const after = await treeFingerprint(workspace, this.generatedGuard, build.outputPaths, signal);
       const sameInputs = input === await treeFingerprint(workspace, this.guard, build.fingerprintPaths, signal);
@@ -334,6 +352,8 @@ export class VisualQa {
       setStage("diffing");
       const baselines = this.publisher.baselines(workspaceKey, preset.suite);
       const assets: VisualAsset[] = [];
+      const artifacts: VisualDriveAsset[] = [];
+      const capturedNames = new Set(normalized.map(({ fileName }) => fileName));
       for (const asset of normalized) {
         signal.throwIfAborted();
         const earlier = baselines.flatMap(({ result, directory }) => result.assets.filter(previous => previous.id === asset.id)
@@ -341,7 +361,11 @@ export class VisualQa {
         const { name, width, height } = asset.viewport;
         const before = earlier.find(({ asset: previous }) => previous.viewport.name === name && previous.viewport.width === width &&
           previous.viewport.height === height) ?? earlier[0];
-        assets.push(await diffVisualAsset(asset, path.join(directory, asset.fileName), before, signal));
+        const diffName = `diff-${asset.id}.webp`;
+        const diffOutputPath = request.publish && !capturedNames.has(diffName) ? path.join(directory, diffName) : undefined;
+        const { diffArtifact, ...compared } = await diffVisualAsset(asset, path.join(directory, asset.fileName), before, signal, diffOutputPath);
+        assets.push(compared);
+        if (diffArtifact) artifacts.push(diffArtifact);
       }
       const runId = randomUUID();
       const timestamp = new Date().toISOString();
@@ -353,8 +377,11 @@ export class VisualQa {
         flag: "wx", mode: 0o600, signal
       });
       if (!request.publish) return result;
+      const overview = await generateOverviewContactSheet({ project: alias, suite: preset.suite, directory,
+        assets, runtimeAudit: result.runtimeAudit, signal });
+      if (overview) artifacts.push(overview);
       setStage("publishing");
-      return this.publisher.publish({ workspaceKey, jobId, directory, result, signal });
+      return this.publisher.publish({ workspaceKey, jobId, directory, result, artifacts, signal });
     });
   }
 }

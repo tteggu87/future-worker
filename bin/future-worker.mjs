@@ -14,13 +14,14 @@ const loopback = '127.0.0.1';
 const usage = `Future Worker
 
 Usage:
-  future-worker visual-qa-init [--config-dir PATH]
-  future-worker setup [--update-workspaces] [--state-dir PATH] [--skills-dir PATH] [--visual-qa-config PATH] [--visual-qa-full]
+  future-worker visual-qa-init --workspace PATH [--remote gdrive:future-worker] [--folder-id ID]
+    [--rclone-config PATH] [--alias PROJECT_ALIAS] [--preset PRESET_NAME] [--non-interactive]
+  future-worker setup [--update-workspaces] [--state-dir PATH] [--skills-dir PATH] [--visual-qa]
   future-worker serve --workspace PATH [--workspace PATH ...] (--tailscale | --origin https://host)
     [--funnel-port 443|8443|10000] [--state-dir PATH] [--port PORT]
-    [--update-workspaces] [--write] [--bash-safe | --bash-full] [--images]
+    [--update-workspaces] [--write] [--bash-safe | --bash-full] [--bash-policy PATH]
     [--checkpoint-dir PATH] [--skills-dir PATH] [--skills-config PATH] [--diagnostics-log PATH]
-    [--visual-qa-config PATH | --visual-qa-full]
+    [--visual-qa]
     [--codex-debate-config PATH] [--codex-task-config PATH] [--execution-config PATH] [--allow-guest-command]
   future-worker enroll (--tailscale | --origin https://host) --redirect-uri URL
     [--funnel-port 443|8443|10000] [--state-dir PATH]
@@ -89,46 +90,6 @@ function digestPrivateFile(filename) {
   return createHash('sha256').update(resolved).update('\0').update(content).digest('hex');
 }
 
-function defaultVisualDirectory() {
-  return defaultStateRoot() + (process.platform === 'win32' ? '-Visual' : '-visual');
-}
-
-async function readVisualConfig(filename, roots, oauthState) {
-  if (!filename) return;
-  if (roots.length > 1) {
-    throw new Error('Legacy --visual-qa-config supports a single workspace. Use --visual-qa-full for multiple workspaces.');
-  }
-  const workspace = roots[0];
-  if (!path.isAbsolute(filename)) throw new Error('--visual-qa-config requires an absolute path.');
-  const directory = fs.realpathSync.native(path.dirname(filename));
-  for (const protectedPath of [...roots, oauthState]) {
-    if (includesPath(protectedPath, directory) || includesPath(directory, protectedPath)) {
-      throw new Error('The Visual QA config directory must be separate from the workspace and OAuth state.');
-    }
-  }
-  const state = openPrivateState(directory);
-  const canonicalPath = path.resolve(state.root, path.basename(filename));
-  const { visualQaOptionsSchema } = await import('../dist/visualQa.js');
-  let config;
-  try {
-    config = visualQaOptionsSchema.parse(JSON.parse(state.readText(canonicalPath)));
-  } catch {
-    throw new Error('Could not read the private Visual QA configuration. Check its path, permissions, and JSON fields.');
-  }
-  const rcloneFile = config.drive.config;
-  if (!path.isAbsolute(rcloneFile) || path.relative(state.root, path.dirname(rcloneFile)) !== '' ||
-      path.relative(canonicalPath, rcloneFile) === '') {
-    throw new Error('The absolute rclone config must be a separate file in the Visual QA config directory.');
-  }
-  const file = fs.lstatSync(rcloneFile);
-  if (!file.isFile() || file.nlink !== 1 || (process.platform !== 'win32' && (file.uid !== process.getuid() || (file.mode & 0o077) !== 0))) {
-    throw new Error('The rclone config must be a private, regular single-link file.');
-  }
-  const { createVisualDrive } = await import('../dist/visualDrive.js');
-  createVisualDrive(config.drive, workspace);
-  return { config, digest: createHash('sha256').update(JSON.stringify([canonicalPath, config])).digest('hex') };
-}
-
 function httpsOrigin(value) {
   const parsed = value && URL.parse(value);
   if (!parsed || parsed.protocol !== 'https:' || !parsed.hostname ||
@@ -188,18 +149,14 @@ async function startRuntime({ values, signal }) {
   const bashSafe = values['bash-safe'] ?? false;
   if (bashFull && bashSafe) throw new Error('Choose either --bash-safe or --bash-full, not both.');
   const bashMode = values.bashMode ?? (bashFull ? 'full' : bashSafe ? 'safe' : 'off');
-  const images = values.images ?? false;
   if (bashMode === 'full' && !write) throw new Error('--bash-full requires explicit --write.');
   if (bashMode === 'safe' && !write) throw new Error('--bash-safe requires explicit --write.');
-  if (values['visual-qa-config'] && (!write || bashMode !== 'full')) {
-    throw new Error('Visual QA runs workspace scripts. Start with --write --bash-full or choose launcher permission 3.');
+  const visualQa = Boolean(values['visual-qa']);
+  if (visualQa && !write) {
+    throw new Error('--visual-qa requires explicit --write.');
   }
-  const visualQaFull = Boolean(values['visual-qa-full']);
-  if (visualQaFull && values['visual-qa-config']) {
-    throw new Error('Choose either --visual-qa-config or --visual-qa-full, not both.');
-  }
-  if (visualQaFull && !write) {
-    throw new Error('--visual-qa-full requires explicit --write.');
+  if (values['bash-policy'] && !write) {
+    throw new Error('--bash-policy requires explicit --write.');
   }
   if (values['codex-task-config'] && !write) {
     throw new Error('--codex-task-config requires explicit --write.');
@@ -214,7 +171,6 @@ async function startRuntime({ values, signal }) {
   signal?.throwIfAborted();
   const privateState = openState(values['state-dir'], Boolean(tunnel), roots);
   const stateDir = privateState.root;
-  const visualQa = await readVisualConfig(values['visual-qa-config'], roots, stateDir);
   const checkpointBase = values['checkpoint-dir']
     ? assertSeparatePrivatePath(values['checkpoint-dir'], 'The checkpoint directory', [...roots, stateDir])
     : undefined;
@@ -225,6 +181,9 @@ async function startRuntime({ values, signal }) {
   }
   const diagnosticsPath = values['diagnostics-log']
     ? assertSeparatePrivatePath(values['diagnostics-log'], 'The diagnostics log path', [...roots, stateDir])
+    : undefined;
+  const bashPolicyPath = values['bash-policy']
+    ? assertSeparatePrivatePath(values['bash-policy'], 'The bash policy path', [...roots, stateDir])
     : undefined;
   let skillsDir;
   if (values['skills-dir']) {
@@ -271,10 +230,8 @@ async function startRuntime({ values, signal }) {
     write,
     bashFull,
     ...(bashMode === 'safe' && { bashSafe: true }),
-    images,
     ...(checkpointBase && { checkpointDir: checkpointBase }),
-    ...(visualQa && { visualQa: visualQa.digest }),
-    ...(visualQaFull && { visualQaFull: true }),
+    ...(visualQa && { visualQa: true }),
     ...(values['codex-debate-config'] && { codexDebate: digestPrivateFile(values['codex-debate-config']) }),
     ...(values['codex-task-config'] && { codexTasks: digestPrivateFile(values['codex-task-config']) }),
     ...(values['execution-config'] && { execution: digestPrivateFile(values['execution-config']) }),
@@ -297,14 +254,13 @@ async function startRuntime({ values, signal }) {
       write,
       bashMode,
       bashFull: bashMode === 'full',
-      images,
       checkpoints,
       skillCatalogFile: values['skills-config'],
       skillsDir,
+      bashPolicyPath,
       diagnosticsPath,
-      visualQaConfig: visualQa?.config,
-      visualQaFull,
-      visualQaRoots: visualQaFull ? roots : undefined,
+      visualQa,
+      visualQaRoots: visualQa ? roots : undefined,
       codexDebateConfig: values['codex-debate-config'] ? path.resolve(values['codex-debate-config']) : undefined,
       codexTaskConfig: values['codex-task-config'] ? path.resolve(values['codex-task-config']) : undefined,
       executionConfig: values['execution-config'] ? path.resolve(values['execution-config']) : undefined,
@@ -353,7 +309,7 @@ async function startRuntime({ values, signal }) {
 
   console.log(`Gemini MCP URL ${origin}/mcp`);
   console.log(`HTTPS proxy destination http://${loopback}:${port}`);
-  if (visualQa) console.log('Google Drive Visual QA enabled for this project.');
+  if (visualQa) console.log('Google Drive Visual QA enabled.');
   return { origin, stateDir, close: () => close(), done, updateWorkspaces };
 }
 
@@ -369,49 +325,47 @@ async function enroll({ origin, stateDir, redirectUri, privateState: openedState
 }
 
 function parseOptions(command, args) {
-  if (command === 'visual-qa-init') return parseArgs({ args, options: { 'config-dir': { type: 'string' } } }).values;
   const state = { 'state-dir': { type: 'string' } };
-  const visual = {
+  const workspaceOptions = {
     'update-workspaces': { type: 'boolean' },
     'skills-dir': { type: 'string' },
     'skills-config': { type: 'string' },
-    'visual-qa-config': { type: 'string' },
-    'visual-qa-full': { type: 'boolean' }
+    'visual-qa': { type: 'boolean' }
   };
   const common = { ...state, origin: { type: 'string' }, tailscale: { type: 'boolean' }, 'funnel-port': { type: 'string' } };
   const options = command === 'serve' ? {
-    ...common, ...visual,
+    ...common, ...workspaceOptions,
     workspace: { type: 'string', multiple: true },
     port: { type: 'string' },
     write: { type: 'boolean' },
     'bash-safe': { type: 'boolean' },
     'bash-full': { type: 'boolean' },
-    images: { type: 'boolean' },
+    'bash-policy': { type: 'string' },
     'checkpoint-dir': { type: 'string' },
     'diagnostics-log': { type: 'string' },
     'codex-debate-config': { type: 'string' },
     'codex-task-config': { type: 'string' },
     'execution-config': { type: 'string' },
     'allow-guest-command': { type: 'boolean' }
-  } : command === 'enroll' ? { ...common, 'redirect-uri': { type: 'string' } } : { ...state, ...visual };
+  } : command === 'enroll' ? { ...common, 'redirect-uri': { type: 'string' } } : { ...state, ...workspaceOptions };
   return parseArgs({ args, options }).values;
 }
 
 async function main() {
   const [command, ...args] = process.argv.slice(2);
-  if (command === undefined || command === 'help' || command === '--help' || args.includes('--help')) {
+  if (command === undefined || command === 'help' || command === '--help' ||
+      (command !== 'visual-qa-init' && args.includes('--help'))) {
     console.log(usage);
     return;
   }
   if (!['serve', 'enroll', 'setup', 'visual-qa-init'].includes(command)) throw new Error('Unknown command. See --help.');
   if (process.platform !== 'win32') process.umask(0o077);
-  const values = parseOptions(command, args);
   if (command === 'visual-qa-init') {
-    const state = openPrivateState(path.resolve(values['config-dir'] ?? defaultVisualDirectory()), { create: true });
-    console.log(`Visual QA JSON: ${path.join(state.root, 'visual-qa.json')}`);
-    console.log(`rclone config: ${path.join(state.root, 'rclone.conf')}`);
+    const { visualQaInit } = await import('./visualQaInit.mjs');
+    await visualQaInit(args);
     return;
   }
+  const values = parseOptions(command, args);
   if (command === 'enroll') {
     const { origin, tunnel } = await routeFor(values, false);
     const state = openState(values['state-dir'], Boolean(tunnel));
@@ -426,13 +380,12 @@ async function main() {
     if (command === 'setup') {
       const { runSetup } = await import('./setup.mjs');
       await runSetup({
-        start: ({ workspace, write, bashMode, bashFull, images, publicPort: selectedPort, stateDir, signal, updateWorkspaces }) => startRuntime({
-          values: { workspace, write, images, tailscale: true, bashMode, 'bash-full': bashFull,
+        start: ({ workspace, write, bashMode, bashFull, publicPort: selectedPort, stateDir, signal, updateWorkspaces }) => startRuntime({
+          values: { workspace, write, tailscale: true, bashMode, 'bash-full': bashFull,
             'update-workspaces': updateWorkspaces ?? values['update-workspaces'],
             'bash-safe': bashMode === 'safe', 'funnel-port': String(selectedPort),
             'state-dir': stateDir ?? values['state-dir'], 'skills-dir': values['skills-dir'],
-            'skills-config': values['skills-config'], 'visual-qa-config': values['visual-qa-config'],
-            'visual-qa-full': values['visual-qa-full'] },
+            'skills-config': values['skills-config'], 'visual-qa': values['visual-qa'] },
           signal: AbortSignal.any([controller.signal, signal])
         }),
         enroll

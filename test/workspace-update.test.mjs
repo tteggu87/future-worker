@@ -196,7 +196,7 @@ test('unapproved changes and failed startup leave the old workspace binding usab
   };
   await reject({}, /bound|workspace/i);
   await reject({ update: true, host: 'https://different.example.test' }, /bound|origin/i);
-  await reject({ update: true, extra: ['--images'] }, /bound|permission/i);
+  await reject({ update: true, extra: ['--visual-qa'] }, /bound|permission/i);
   const child = join(a, 'nested');
   await mkdir(child);
   await reject({ update: true }, /overlap|nested|contain/i, [a, child]);

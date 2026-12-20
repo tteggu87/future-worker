@@ -12,7 +12,7 @@ npm ci && npm exec -- playwright install chromium --only-shell
 
 ## Publish to Google Drive
 
-Use this directory as the Future Worker project. Follow the [English Drive setup guide](../../README.en.md#google-drive-visual-qa) or the [Korean guide](../../README.md#google-drive로-화면-검사). In your `visual-qa.json`, set `build_script` to `build` and `capture_script` to `check:visual`. Start with permission `3` in the launcher, or use `--write --bash-full` on `serve`.
+Use this directory as the Future Worker project. Follow the [English Drive setup guide](../../README.en.md#google-drive-visual-qa) or the [Korean guide](../../README.md#google-drive로-화면-검사). Run `node bin/future-worker.mjs visual-qa-init --workspace <PATH>` to create the Google Drive binding and workspace profile, then configure an approved `command` or `builtin-web` preset for this folder. Start `serve` with `--write --visual-qa`.
 
 Ask Gemini to call `run_visual_qa` with a fresh `operation_id` and show the Drive folder and screenshot links. Reuse the operation ID if you retry the same run. Ask for `get_latest_visual_qa` to retrieve the last published result without running the scripts again. Open the links with an account that has access to the Drive folder. To ask Gemini about the image contents, add the WebPs through **Add files → Add from Drive**, or download them and attach the files to the chat. [Gemini file attachments](https://support.google.com/gemini/answer/14903178)
 
@@ -22,7 +22,7 @@ To use your own project, set `capture_script` to its npm script that writes WebP
 
 ## Local screenshots
 
-Use this directory as the workspace when starting Future Worker with `--write --bash-full --images`. In Gemini, ask Bash to run `npm run build` and `npm run check:visual` as separate calls. Pass the two `shots[].path` values from the report to `view_image` or attach both WebPs in Gemini web.
+Use this directory as the workspace when starting Future Worker with `--write --bash-full`. In Gemini, ask Bash to run `npm run build` and `npm run check:visual` as separate calls, then attach the saved WebPs from `qa-shots/` in Gemini web (or publish via `run_visual_qa` with `--write --visual-qa`).
 
 The script saves captures under `qa-shots/`, in a fresh directory for each run. Use `npm run check:visual -- --broken` to see a failing check that still saves the captures.
 

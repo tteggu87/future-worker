@@ -191,6 +191,11 @@ export async function resolveVisualExecutable(name: string, cwd: string): Promis
       const stat = await fs.stat(executable);
       if (!stat.isFile()) continue;
       await fs.access(executable, constants.X_OK);
+      // Preserve virtualenv symlink path so Python locates pyvenv.cfg and site-packages.
+      if (explicitPath && /^python(?:3(?:\.\d+t?)?)?(?:\.exe)?$/i.test(path.basename(candidate))) {
+        const pyvenv = path.join(path.dirname(path.dirname(candidate)), "pyvenv.cfg");
+        if (await fs.stat(pyvenv).then((s) => s.isFile(), () => false)) return candidate;
+      }
       return executable;
     } catch {
       // Try the next absolute PATH entry.

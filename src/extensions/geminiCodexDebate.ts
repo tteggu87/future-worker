@@ -45,7 +45,7 @@ export const codexDebateInputSchema = z.strictObject({
   snapshot_paths: z.array(z.string().min(1).max(512)).max(16).optional()
     .describe("Workspace-relative text paths or file:start-end ranges. Required unless image_paths supplies images. Use ['.'] only for small workspaces."),
   image_paths: z.array(z.string().min(1).max(512)).min(1).max(MAX_DEBATE_IMAGES).optional()
-    .describe("Saved screenshots for visual QA, in review order. Use paths relative to the registered workspace root. Requires Gemini image access. Up to 6 PNG, JPEG or WebP files, 2 MiB total, 16 megapixels each."),
+    .describe("Saved screenshots for review in the given order. Use paths relative to the registered workspace root. Up to 6 PNG, JPEG or WebP files, 2 MiB total, 16 megapixels each."),
   include_git_diff: z.boolean().optional()
     .describe("Prioritize a bounded staged and unstaged Git diff for approved snapshot files. Default: false."),
   model: modelName.optional().describe("Optional model from the operator allowlist."),
@@ -159,9 +159,6 @@ export class GeminiCodexDebate {
         outputSchema: debateOutputSchema.partial(),
         recordError: options.recordError,
         ready: () => this.ready(),
-        validateNew: (request) => {
-          if (request.imagePaths?.length && !config.imageViewer) throw new WorkspaceError("Image inputs require Gemini image access.");
-        },
         selection: (_request, paths) => ({ paths: paths! }),
         run: (request, jobDir, signal, workspace, snapshot) => {
           if (!this.runner) throw unavailable();

@@ -26,7 +26,7 @@ async function fixture(t, files) {
   });
   await mkdir(root);
   for (const [path, text] of Object.entries(files)) await writeFile(join(root, path), text);
-  backend = await startBackend({ root, write: true, bashFull: false, images: false,
+  backend = await startBackend({ root, write: true, bashFull: false,
     checkpoints: [{ root, directory: join(temp, 'journal') }], checkpointRestoreRoots: [root] });
   await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${backend.port}/mcp`), {
     requestInit: { headers: { Authorization: `Bearer ${backend.token}` } }

@@ -49,8 +49,7 @@ test('Phase 4 extensions remain strictly opt-in and register cleanly when config
     const defaultBackend = await startBackend({
       root: workspace,
       write: true,
-      bashFull: false,
-      images: false
+      bashFull: false
     });
     try {
       const conn = await connectClient(defaultBackend.port, defaultBackend.token);
@@ -108,8 +107,7 @@ test('Phase 4 extensions remain strictly opt-in and register cleanly when config
       root: workspace,
       write: true,
       bashFull: false,
-      images: true,
-      visualQaFull: true,
+      visualQa: true,
       codexDebateConfig: debatePath,
       codexTaskConfig: taskPath,
       executionConfig: execPath,
@@ -124,7 +122,9 @@ test('Phase 4 extensions remain strictly opt-in and register cleanly when config
       assert.equal(health.capabilities.codex_debate, true);
       assert.equal(health.capabilities.codex_tasks, true);
       assert.equal(health.capabilities.vm_execution, true);
-      assert.equal(health.capabilities.visual_qa_engine, 'full');
+      assert.equal(health.capabilities.visual_qa, true);
+      assert.equal(health.capabilities.visual_qa_engine, undefined);
+      assert.equal(health.capabilities.images, undefined);
 
       const conn = await connectClient(fullBackend.port, fullBackend.token);
       try {
