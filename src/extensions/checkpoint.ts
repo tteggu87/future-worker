@@ -3,8 +3,8 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
-import { checkpointConfigurations, type CodexProConfig } from "../config.js";
-import { CodexProError, isSubpath, PathGuard, workspaceIdForRoot, type Workspace } from "../guard.js";
+import { checkpointConfigurations, type WorkspaceConfig } from "../config.js";
+import { WorkspaceError, isSubpath, PathGuard, workspaceIdForRoot, type Workspace } from "../guard.js";
 import {
   fileDigest, fileMissing, inspectFile, postimageMatches, readFileImage, sameFileVersion, sameFileVersionExceptCtime,
   type FileImage, type FilePostimage
@@ -107,15 +107,15 @@ const pathKey = (value: string) => process.platform === "darwin" ? value.toLower
 async function fileMetadata(filename: string, stat: fs.Stats): Promise<FileMetadata | undefined> {
   if (process.platform !== "darwin") return undefined;
   const { acl, xattrs, flags } = await macFileMetadata(filename);
-  if (flags !== 0) throw new CodexProError("Checkpoint cannot preserve macOS file flags.");
+  if (flags !== 0) throw new WorkspaceError("Checkpoint cannot preserve macOS file flags.");
   const serialized = Buffer.from(JSON.stringify([acl, xattrs]));
-  if (serialized.length > MAX_METADATA_BYTES) throw new CodexProError("Checkpoint file metadata exceeds the storage limit.");
+  if (serialized.length > MAX_METADATA_BYTES) throw new WorkspaceError("Checkpoint file metadata exceeds the storage limit.");
   return { kind: "darwin", bytes: serialized.length, sha256: fileDigest(serialized), uid: stat.uid, gid: stat.gid };
 }
 
 async function restorableMetadata(filename: string, stat: fs.Stats) {
   const { acl, attributes, provenance } = await macRestorableMetadata(filename);
-  if (!sameFileVersion(stat, await inspectFile(filename))) throw new CodexProError("File changed while checking macOS metadata.");
+  if (!sameFileVersion(stat, await inspectFile(filename))) throw new WorkspaceError("File changed while checking macOS metadata.");
   return { sha256: sha256(JSON.stringify([stat.uid, stat.gid, acl, attributes])), provenance };
 }
 
@@ -150,12 +150,12 @@ async function privateDirectory(directory: string, create: boolean): Promise<voi
   }
   const stat = await fsp.lstat(directory);
   if (!stat.isDirectory() || await fsp.realpath(directory) !== directory) {
-    throw new CodexProError("Checkpoint state requires a private, operator-owned directory.");
+    throw new WorkspaceError("Checkpoint state requires a private, operator-owned directory.");
   }
   if (process.platform !== "win32") {
     if (stat.uid !== process.getuid?.() || (stat.mode & 0o777) !== 0o700 ||
         (process.platform === "darwin" && await macFileAcl(directory) !== "")) {
-      throw new CodexProError("Checkpoint state requires a private, operator-owned directory.");
+      throw new WorkspaceError("Checkpoint state requires a private, operator-owned directory.");
     }
   }
 }
@@ -167,7 +167,7 @@ function canonicalStatePath(directory: string): string {
     try {
       const stat = fs.lstatSync(current);
       if (stat.isSymbolicLink() && suffix.length === 0) {
-        throw new CodexProError("Checkpoint state directory must not be a symlink.");
+        throw new WorkspaceError("Checkpoint state directory must not be a symlink.");
       }
       return path.join(fs.realpathSync.native(current), ...suffix);
     } catch (error) {
@@ -194,11 +194,11 @@ export class CheckpointStore implements FileMutationJournal {
   private readonly directory: string;
   private readonly legacyDirectory: string;
 
-  constructor(private readonly config: CodexProConfig, private readonly guard: PathGuard,
+  constructor(private readonly config: WorkspaceConfig, private readonly guard: PathGuard,
               private readonly root: string, directory: string) {
     this.base = canonicalStatePath(directory);
     if (config.allowedRoots.some((allowed) => isSubpath(this.base, allowed) || isSubpath(allowed, this.base))) {
-      throw new CodexProError("Checkpoint state must be outside all allowed workspaces.");
+      throw new WorkspaceError("Checkpoint state must be outside all allowed workspaces.");
     }
     const scope = sha256(JSON.stringify([root, "future-worker"]));
     this.legacyDirectory = path.join(this.base, scope);
@@ -217,11 +217,11 @@ export class CheckpointStore implements FileMutationJournal {
     if (this.overlaps(workspace) && paths.some((relative) => {
       const { absPath } = this.guard.resolve(workspace, relative, { forWrite: true });
       return isSubpath(canonicalStatePath(absPath), this.root);
-    })) throw new CodexProError("Open the exact checkpoint workspace before changing files in it.");
+    })) throw new WorkspaceError("Open the exact checkpoint workspace before changing files in it.");
   }
 
   private assertWorkspace(workspace: Workspace): void {
-    if (!this.appliesTo(workspace)) throw new CodexProError("Checkpoints are unavailable for this workspace.");
+    if (!this.appliesTo(workspace)) throw new WorkspaceError("Checkpoints are unavailable for this workspace.");
   }
 
   private isContext(relative: string): boolean {
@@ -234,17 +234,17 @@ export class CheckpointStore implements FileMutationJournal {
     const entry = this.guard.resolve(workspace, relative, { forWrite: true });
     if (entry.relPath !== relative || relative === "." || relative.includes("\\") || /[\x00-\x1f]/.test(relative) ||
         (!allowContext && this.isContext(relative))) {
-      throw new CodexProError("Checkpoint targets must be source files with canonical workspace-relative paths.");
+      throw new WorkspaceError("Checkpoint targets must be source files with canonical workspace-relative paths.");
     }
     if (await fsp.realpath(workspace.root) !== workspace.root) {
-      throw new CodexProError("Checkpoint workspace changed on disk.");
+      throw new WorkspaceError("Checkpoint workspace changed on disk.");
     }
     let current = workspace.root;
     for (const part of relative.split("/").slice(0, -1)) {
       current = path.join(current, part);
       try {
         if (!(await fsp.lstat(current)).isDirectory()) {
-          throw new CodexProError("Checkpoint paths cannot traverse a symlink or non-directory.");
+          throw new WorkspaceError("Checkpoint paths cannot traverse a symlink or non-directory.");
         }
       } catch (error) {
         if (fileMissing(error)) break;
@@ -257,10 +257,10 @@ export class CheckpointStore implements FileMutationJournal {
   private async captureFile(target: string, relative: string): Promise<CapturedFile> {
     const image = await readFileImage(target, MAX_FILE_BYTES, relative);
     if (!image) return { state: { exists: false } };
-    if ((image.stat.mode & 0o7000) !== 0) throw new CodexProError("Checkpoint file mode is unsupported.");
+    if ((image.stat.mode & 0o7000) !== 0) throw new WorkspaceError("Checkpoint file mode is unsupported.");
     const metadata = await fileMetadata(target, image.stat);
     if (!sameFileVersion(image.stat, await inspectFile(target))) {
-      throw new CodexProError(`Checkpoint target changed while reading metadata: ${relative}.`);
+      throw new WorkspaceError(`Checkpoint target changed while reading metadata: ${relative}.`);
     }
     return { state: { exists: true, bytes: image.data.length, sha256: fileDigest(image.data),
       mode: image.stat.mode & 0o777, metadata }, image };
@@ -295,13 +295,13 @@ export class CheckpointStore implements FileMutationJournal {
         }
       }
     } catch (error) {
-      if (error instanceof CodexProError) throw error;
-      throw new CodexProError("Checkpoint storage is unavailable. No protected write can begin.");
+      if (error instanceof WorkspaceError) throw error;
+      throw new WorkspaceError("Checkpoint storage is unavailable. No protected write can begin.");
     }
   }
 
   private async manifest(id: string, parent = this.directory): Promise<Manifest> {
-    if (!CHECKPOINT_ID.test(id)) throw new CodexProError("Checkpoint ID is invalid.");
+    if (!CHECKPOINT_ID.test(id)) throw new WorkspaceError("Checkpoint ID is invalid.");
     try {
       const directory = path.join(parent, id);
       await privateDirectory(directory, false);
@@ -323,7 +323,7 @@ export class CheckpointStore implements FileMutationJournal {
       }
       return parsed;
     } catch {
-      throw new CodexProError("Checkpoint is unavailable or its manifest is invalid.");
+      throw new WorkspaceError("Checkpoint is unavailable or its manifest is invalid.");
     }
   }
 
@@ -356,7 +356,7 @@ export class CheckpointStore implements FileMutationJournal {
     const copied = await this.captureFile(destination, relative);
     if (!copied.image || !copied.state.exists || !copied.state.metadata ||
         !sameState(copied.state, { ...saved.state, metadata: undefined })) {
-      throw new CodexProError(`Checkpoint copy differs in contents or permissions: ${relative}.`);
+      throw new WorkspaceError(`Checkpoint copy differs in contents or permissions: ${relative}.`);
     }
     let provenanceCopy: Manifest["files"][number]["provenanceCopy"];
     if (!sameMetadata(copied.state.metadata, saved.state.metadata)) {
@@ -364,11 +364,11 @@ export class CheckpointStore implements FileMutationJournal {
         restorableMetadata(original, saved.image.stat), restorableMetadata(destination, copied.image.stat)
       ]);
       if (before.provenance === after.provenance || before.sha256 !== after.sha256) {
-        throw new CodexProError(`Checkpoint could not preserve native metadata: ${relative}.`);
+        throw new WorkspaceError(`Checkpoint could not preserve native metadata: ${relative}.`);
       }
       provenanceCopy = { metadata: copied.state.metadata, restorableSha256: before.sha256 };
     }
-    if (!sameFileVersion(saved.image.stat, await inspectFile(original))) throw new CodexProError(`Checkpoint source changed during backup: ${relative}.`);
+    if (!sameFileVersion(saved.image.stat, await inspectFile(original))) throw new WorkspaceError(`Checkpoint source changed during backup: ${relative}.`);
     const handle = await fsp.open(destination, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
     try {
       await handle.sync();
@@ -389,11 +389,11 @@ export class CheckpointStore implements FileMutationJournal {
       return { result: await mutate(() => undefined) };
     }
     if (paths.length > MAX_CHECKPOINT_PATHS || paths.some((relative) => this.isContext(relative))) {
-      throw new CodexProError("A protected write must target at most 128 source files and cannot mix context files.");
+      throw new WorkspaceError("A protected write must target at most 128 source files and cannot mix context files.");
     }
-    if ((limit.afterBytes ?? 0) > MAX_FILE_BYTES) throw new CodexProError("Checkpoint limit is 5 MiB per file.");
+    if ((limit.afterBytes ?? 0) > MAX_FILE_BYTES) throw new WorkspaceError("Checkpoint limit is 5 MiB per file.");
     const selected = [...paths];
-    if (new Set(selected.map(pathKey)).size !== paths.length) throw new CodexProError("Checkpoint targets must be unique.");
+    if (new Set(selected.map(pathKey)).size !== paths.length) throw new WorkspaceError("Checkpoint targets must be unique.");
     await this.prepareDirectories();
     const id = `cp_${randomId()}`;
     const directory = path.join(this.directory, id);
@@ -404,10 +404,10 @@ export class CheckpointStore implements FileMutationJournal {
         const captured = await this.capture(workspace, relative);
         const beforeBytes = captured.state.exists ? captured.state.bytes : 0;
         if (beforeBytes + (limit.growthBytes ?? 0) > MAX_FILE_BYTES) {
-          throw new CodexProError("A protected patch could exceed the 5 MiB file limit.");
+          throw new WorkspaceError("A protected patch could exceed the 5 MiB file limit.");
         }
         bytes += stateBytes(captured.state);
-        if (bytes > MAX_STORE_BYTES) throw new CodexProError("Checkpoint exceeds the workspace storage limit.");
+        if (bytes > MAX_STORE_BYTES) throw new WorkspaceError("Checkpoint exceeds the workspace storage limit.");
         beforeImages.push(captured);
       }
       const records = await this.records();
@@ -423,7 +423,7 @@ export class CheckpointStore implements FileMutationJournal {
         usedBytes -= totalBytes(record);
       }
       if (usedRecords >= MAX_RECORDS || usedBytes + bytes > MAX_STORE_BYTES) {
-        throw new CodexProError("Checkpoint storage is full. Unresolved and active records are retained.");
+        throw new WorkspaceError("Checkpoint storage is full. Unresolved and active records are retained.");
       }
       const stage = path.join(this.directory, `.stage-${process.pid}-${randomId()}`);
       const manifest: Manifest = {
@@ -453,7 +453,7 @@ export class CheckpointStore implements FileMutationJournal {
           manifest.files[index]!.provenanceCopy = await this.backup(stage, index, workspace, selected[index], image);
         }
         if (usedBytes + totalBytes(manifest) > MAX_STORE_BYTES) {
-          throw new CodexProError("Checkpoint copy exceeds the remaining workspace storage limit.");
+          throw new WorkspaceError("Checkpoint copy exceeds the remaining workspace storage limit.");
         }
         step = "save manifest";
         await writeExclusive(path.join(stage, "manifest.json"), JSON.stringify(manifest));
@@ -465,8 +465,8 @@ export class CheckpointStore implements FileMutationJournal {
       } catch (error) {
         await fsp.rm(stage, { recursive: true, force: true }).catch(() => undefined);
         const code = (error as NodeJS.ErrnoException | undefined)?.code;
-        const detail = error instanceof CodexProError ? error.message : typeof code === "string" && /^E[A-Z0-9]+$/.test(code) ? code : "";
-        throw new CodexProError(`Checkpoint could not be saved (${step}). The protected write did not start.${detail ? " " + detail : ""}`);
+        const detail = error instanceof WorkspaceError ? error.message : typeof code === "string" && /^E[A-Z0-9]+$/.test(code) ? code : "";
+        throw new WorkspaceError(`Checkpoint could not be saved (${step}). The protected write did not start.${detail ? " " + detail : ""}`);
       }
     });
 
@@ -476,7 +476,7 @@ export class CheckpointStore implements FileMutationJournal {
       for (const [index, file] of manifest.files.entries()) {
         const current = await this.capture(workspace, file.relative);
         if (!sameState(current.state, file.before) || !sameFileVersion(beforeImages[index].image?.stat, current.image?.stat)) {
-          throw new CodexProError(`Checkpoint target changed before the operation: ${file.relative}.`);
+          throw new WorkspaceError(`Checkpoint target changed before the operation: ${file.relative}.`);
         }
       }
       const postimages = new Map<string, FilePostimage>();
@@ -492,7 +492,7 @@ export class CheckpointStore implements FileMutationJournal {
       mutationStarted = true;
       const result = await mutate((relative, image) => {
         if (!selected.includes(relative) || postimages.has(relative)) {
-          throw new CodexProError("Checkpoint operation reported an unexpected target.");
+          throw new WorkspaceError("Checkpoint operation reported an unexpected target.");
         }
         postimages.set(relative, image);
       }, manifest.files.some(file => file.provenanceCopy) ? verifyOpen : undefined);
@@ -501,11 +501,11 @@ export class CheckpointStore implements FileMutationJournal {
         const destination = await this.target(workspace, file.relative);
         const current = await this.captureFile(destination, file.relative);
         if (!postimages.has(file.relative) || !postimageMatches(postimages.get(file.relative)!, current.image)) {
-          throw new CodexProError(`Published file changed before checkpoint completion: ${file.relative}.`);
+          throw new WorkspaceError(`Published file changed before checkpoint completion: ${file.relative}.`);
         }
         if (tool !== "restore_backup" && current.image && file.provenanceCopy &&
             (await restorableMetadata(destination, current.image.stat)).sha256 !== file.provenanceCopy.restorableSha256) {
-          throw new CodexProError(`Published file metadata changed before checkpoint completion: ${file.relative}.`);
+          throw new WorkspaceError(`Published file metadata changed before checkpoint completion: ${file.relative}.`);
         }
         file.after = current.state;
         for (let parent = path.dirname(destination); isSubpath(parent, workspace.root); parent = path.dirname(parent)) {
@@ -521,8 +521,8 @@ export class CheckpointStore implements FileMutationJournal {
       await syncDirectory(directory);
       return { result, checkpointId: id };
     } catch (error) {
-      const reason = error instanceof CodexProError ? ` ${error.message}` : "";
-      throw new CodexProError(`Protected write ${mutationStarted ? "did not finish" : "did not start"}. Checkpoint ${id} requires review.${reason}`);
+      const reason = error instanceof WorkspaceError ? ` ${error.message}` : "";
+      throw new WorkspaceError(`Protected write ${mutationStarted ? "did not finish" : "did not start"}. Checkpoint ${id} requires review.${reason}`);
     } finally {
       active.delete(directory);
     }
@@ -552,15 +552,15 @@ export class CheckpointStore implements FileMutationJournal {
     this.assertWorkspace(workspace);
     await this.prepareDirectories();
     const { manifest, directory } = await withFileWriteLocks([this.directory], async () => {
-      if (!CHECKPOINT_ID.test(checkpointId)) throw new CodexProError("Checkpoint ID is invalid.");
+      if (!CHECKPOINT_ID.test(checkpointId)) throw new WorkspaceError("Checkpoint ID is invalid.");
       const parent = (await inspectFile(path.join(this.directory, checkpointId))) !== undefined
         ? this.directory : this.legacyDirectory;
       await privateDirectory(parent, false).catch(() => {
-        throw new CodexProError("Checkpoint is unavailable or its state directory is invalid.");
+        throw new WorkspaceError("Checkpoint is unavailable or its state directory is invalid.");
       });
       const manifest = await this.manifest(checkpointId, parent);
       if (options.restrictPaths && !await this.pathsVisible(workspace, manifest)) {
-        throw new CodexProError("Checkpoint is unavailable for this workspace.");
+        throw new WorkspaceError("Checkpoint is unavailable for this workspace.");
       }
       const directory = this.checkpointDirectory(manifest);
       pinned.set(directory, (pinned.get(directory) ?? 0) + 1);
@@ -570,7 +570,7 @@ export class CheckpointStore implements FileMutationJournal {
       const selected = options.paths ? new Set(options.paths) : undefined;
       const files = manifest.files.filter((file) => !selected || selected.has(file.relative));
       if (!files.length || (selected && selected.size !== files.length)) {
-        throw new CodexProError("Select one or more paths present in this checkpoint.");
+        throw new WorkspaceError("Select one or more paths present in this checkpoint.");
       }
       const absolute = await Promise.all(files.map((file) => this.target(workspace, file.relative)));
       return await withFileWriteLocks(absolute, async () => {
@@ -579,16 +579,16 @@ export class CheckpointStore implements FileMutationJournal {
         const metadata_restore: MetadataRestore[] = [];
         for (const file of files) {
           const current = await this.capture(workspace, file.relative);
-          if (!file.after) throw new CodexProError("Checkpoint was interrupted. Review the preserved copies locally.");
+          if (!file.after) throw new WorkspaceError("Checkpoint was interrupted. Review the preserved copies locally.");
           if (!sameState(current.state, file.after)) {
-            throw new CodexProError(`Checkpoint conflicts with current file: ${file.relative}.`);
+            throw new WorkspaceError(`Checkpoint conflicts with current file: ${file.relative}.`);
           }
           const currentMetadata = current.state.exists ? current.state.metadata : undefined;
           const verifyMetadata = (expected: FileMetadata, message: string, restorableSha256?: string) => async (filename: string) => {
             const stat = await fsp.lstat(filename);
             if (!sameMetadata(await fileMetadata(filename, stat), expected) &&
                 (!restorableSha256 || (await restorableMetadata(filename, stat)).sha256 !== restorableSha256)) {
-              throw new CodexProError(message);
+              throw new WorkspaceError(message);
             }
           };
           const change: FileChange = { relative: file.relative, before: current.image,
@@ -605,7 +605,7 @@ export class CheckpointStore implements FileMutationJournal {
                 saved.state.bytes !== file.before.bytes ||
                 (native ? !sameState(saved.state, { ...file.before, metadata: backupMetadata }) : (!historical &&
                   process.platform !== "win32" && (saved.image.stat.uid !== process.getuid?.() || saved.state.mode !== 0o600)))) {
-              throw new CodexProError("Checkpoint backup is unavailable or its digest does not match.");
+              throw new WorkspaceError("Checkpoint backup is unavailable or its digest does not match.");
             }
             status = native ? "historical" : current.image ? "current" : "bytes_and_mode";
             if (native && file.provenanceCopy) status = "historical_except_provenance";
@@ -641,10 +641,10 @@ export class CheckpointStore implements FileMutationJournal {
 export class WorkspaceCheckpoints implements FileMutationJournal {
   private readonly stores = new Map<string, CheckpointStore>();
 
-  constructor(config: CodexProConfig, guard: PathGuard) {
+  constructor(config: WorkspaceConfig, guard: PathGuard) {
     for (const { root, directory } of checkpointConfigurations(config)) {
       if (!config.allowedRoots.includes(root) || [...this.stores.keys()].some(existing => isSubpath(existing, root) || isSubpath(root, existing))) {
-        throw new CodexProError("Checkpoint roots must exactly match distinct, non-overlapping registered workspaces.");
+        throw new WorkspaceError("Checkpoint roots must exactly match distinct, non-overlapping registered workspaces.");
       }
       this.stores.set(root, new CheckpointStore(config, guard, root, directory));
     }
@@ -673,7 +673,7 @@ export class WorkspaceCheckpoints implements FileMutationJournal {
 
   private requireWorkspace(workspace: Workspace): CheckpointStore {
     const store = this.forWorkspace(workspace);
-    if (!store) throw new CodexProError("Checkpoints are unavailable for this workspace.");
+    if (!store) throw new WorkspaceError("Checkpoints are unavailable for this workspace.");
     return store;
   }
 
@@ -686,7 +686,7 @@ export class WorkspaceCheckpoints implements FileMutationJournal {
   }
 }
 
-export function createWorkspaceCheckpoints(config: CodexProConfig, guard: PathGuard): WorkspaceCheckpoints | undefined {
+export function createWorkspaceCheckpoints(config: WorkspaceConfig, guard: PathGuard): WorkspaceCheckpoints | undefined {
   if (config.writeMode !== "workspace" || !checkpointConfigurations(config).length) return;
   return new WorkspaceCheckpoints(config, guard);
 }

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { GEMINI_OPERATION_ID } from "../extensions/geminiJobQueue.js";
 import { geminiJobStatusSchema, type GeminiJobResult } from "../extensions/geminiJobState.js";
-import { CodexProError, type Workspace, type WorkspaceManager } from "../guard.js";
+import { WorkspaceError, type Workspace, type WorkspaceManager } from "../guard.js";
 import { VISUAL_JOB_ID, type VisualQa } from "../visualQa/runner.js";
 import { MAX_VISUAL_SHOTS, visualIdSchema, type VisualResult } from "../visualQa/types.js";
 import { HANDOFF_WRITE_ANNOTATIONS, READ_ONLY_ANNOTATIONS, WORKSPACE_ID_DESCRIPTION, textResult, type RegisterTool } from "./contracts.js";
@@ -69,7 +69,7 @@ export function registerVisualQaTools(
     const workspace = workspaces.getWorkspace(args.workspace_id);
     if (!args.preset) {
       if (["shots", "routes", "force_build", "publish", "operation_id", "wait_ms"].some(key => args[key] !== undefined)) {
-        throw new CodexProError("Select a Visual QA preset before passing run options.");
+        throw new WorkspaceError("Select a Visual QA preset before passing run options.");
       }
       const presets = backend.listPresets(workspace);
       return textResult(presets.map(({ id, adapter, suite }) => `${id} (${adapter}, ${suite})`).join("\n") || "No approved Visual QA presets.",
@@ -109,7 +109,7 @@ export function registerVisualQaTools(
       inputSchema: { workspace_id, job_id, wait_ms: clampedJobWait(backend.waitLimit) }
     }, async (args, signal) => {
       const workspace = workspaces.getWorkspace(args.workspace_id);
-      if (!VISUAL_JOB_ID.test(args.job_id)) throw new CodexProError("The workspace job was not found or has expired.");
+      if (!VISUAL_JOB_ID.test(args.job_id)) throw new WorkspaceError("The workspace job was not found or has expired.");
       const job = args.wait_ms
         ? await backend.wait(workspace, args.job_id, args.wait_ms, waitSignal(requestSignal, signal))
         : backend.get(workspace, args.job_id);
@@ -122,7 +122,7 @@ export function registerVisualQaTools(
       inputSchema: { workspace_id, job_id }
     }, args => {
       const workspace = workspaces.getWorkspace(args.workspace_id);
-      if (!VISUAL_JOB_ID.test(args.job_id)) throw new CodexProError("The workspace job was not found or has expired.");
+      if (!VISUAL_JOB_ID.test(args.job_id)) throw new WorkspaceError("The workspace job was not found or has expired.");
       return visualJobResult(backend.cancel(workspace, args.job_id));
     });
   }

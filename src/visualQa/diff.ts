@@ -1,4 +1,4 @@
-import { CodexProError } from "../guard.js";
+import { WorkspaceError } from "../guard.js";
 import type { VisualAsset } from "./types.js";
 import { decodeVisualWebp, readNormalizedWebp } from "./webp.js";
 
@@ -25,7 +25,7 @@ export async function diffVisualAsset(
   try {
     current = await decodeVisualWebp(await readNormalizedWebp(currentFile, asset, signal));
   } catch (error) {
-    if (error instanceof CodexProError && error.failureKind === "sharp_unavailable") {
+    if (error instanceof WorkspaceError && error.failureKind === "sharp_unavailable") {
       return { ...asset, changed: true, diffRatio: null, diffReason: "sharp_unavailable" };
     }
     throw error;

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { CodexProError } from "../guard.js";
+import { WorkspaceError } from "../guard.js";
 import { viewWorkspaceImage } from "../imageOps.js";
 import { READ_ONLY_ANNOTATIONS, textResult, type RegisterTool, type WorkspaceIdSchema, type WorkspaceToolContext } from "./contracts.js";
 
@@ -16,7 +16,7 @@ export function registerImageTools(
     const images = [];
     for (const item of items) {
       const workspace = workspaces.getWorkspace(item.workspace_id);
-      if (remaining <= 0) throw new CodexProError("Images exceed the combined byte limit.");
+      if (remaining <= 0) throw new WorkspaceError("Images exceed the combined byte limit.");
       const { data, ...image } = await viewWorkspaceImage(config, guard, workspace, item.path, remaining);
       remaining -= image.bytes;
       metadata.push({ workspace_id: workspace.id, ...image });
@@ -39,7 +39,7 @@ export function registerImageTools(
     annotations: READ_ONLY_ANNOTATIONS
   }, (args) => {
     if ((args.images && (args.path || args.workspace_id)) || (!args.images && !args.path)) {
-      throw new CodexProError("Provide a path with an optional workspace_id, or an images array.");
+      throw new WorkspaceError("Provide a path with an optional workspace_id, or an images array.");
     }
     return readImages(args.images ?? [{ path: args.path!, workspace_id: args.workspace_id }], args.max_bytes);
   });

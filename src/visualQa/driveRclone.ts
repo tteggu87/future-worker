@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import { readGeminiPrivateFile } from "../extensions/geminiJobState.js";
-import { CodexProError } from "../guard.js";
+import { WorkspaceError } from "../guard.js";
 import { captureVisualCommandOutput } from "./process.js";
 
 const id = /^[a-zA-Z0-9_-]{5,200}$/;
@@ -53,8 +53,8 @@ const metadataSchema = z.object({
 });
 type DriveMetadata = z.infer<typeof metadataSchema>;
 
-function fail(message: string): CodexProError {
-  return new CodexProError(message);
+function fail(message: string): WorkspaceError {
+  return new WorkspaceError(message);
 }
 
 function inWorkspace(filename: string, roots: readonly string[]): boolean {

@@ -2,8 +2,8 @@ import { createHash } from "node:crypto";
 import { constants, type Stats } from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
-import { expandHome, type CodexProConfig } from "../config.js";
-import { CodexProError, isSubpath, PathGuard, type Workspace } from "../guard.js";
+import { expandHome, type WorkspaceConfig } from "../config.js";
+import { WorkspaceError, isSubpath, PathGuard, type Workspace } from "../guard.js";
 import { hasSecretValue } from "../redact.js";
 
 const MAX_ENTRIES = 12_000;
@@ -29,7 +29,7 @@ interface SnapshotSelection {
   includeRuffConfig?: boolean;
 }
 
-const snapshotError = () => new CodexProError("Could not take a bounded workspace snapshot. A source file changed or a snapshot limit was exceeded.");
+const snapshotError = () => new WorkspaceError("Could not take a bounded workspace snapshot. A source file changed or a snapshot limit was exceeded.");
 
 function unchanged(left: Stats, right: Stats): boolean {
   return left.dev === right.dev && left.ino === right.ino && left.mode === right.mode &&
@@ -75,17 +75,17 @@ async function readRegular(filename: string, before: Stats): Promise<Buffer> {
 }
 
 export async function readGeminiSnapshotTarget(
-  config: Pick<CodexProConfig, "allowedRoots" | "blockedGlobs" | "contextDir" | "geminiProfile" | "exposeAbsolutePaths">,
+  config: Pick<WorkspaceConfig, "allowedRoots" | "blockedGlobs" | "contextDir" | "geminiProfile" | "exposeAbsolutePaths">,
   root: string,
   target: string
 ): Promise<Buffer | undefined> {
-  const unavailable = () => new CodexProError("A preset target is missing or excluded by the workspace snapshot policy.");
+  const unavailable = () => new WorkspaceError("A preset target is missing or excluded by the workspace snapshot policy.");
   try {
     if (!config.allowedRoots.includes(root) || !(await fsp.lstat(root)).isDirectory() || await fsp.realpath(root) !== root) {
       throw unavailable();
     }
     if (target === ".") return undefined;
-    const guard = new PathGuard(config as CodexProConfig);
+    const guard = new PathGuard(config as WorkspaceConfig);
     const otherRoots = config.allowedRoots.filter(other => other !== root && !isSubpath(root, other));
     const components = target.split("/");
     if (expandHome(target) !== target || components.length > MAX_DEPTH + 1 ||
@@ -114,7 +114,7 @@ export async function readGeminiSnapshotTarget(
 }
 
 export async function takeGeminiSnapshot(
-  config: CodexProConfig,
+  config: WorkspaceConfig,
   workspace: Workspace,
   destination: string,
   signal: AbortSignal,
@@ -198,7 +198,7 @@ export async function takeGeminiSnapshot(
   if (targets) {
     const retained = new Set(manifest.map(([relative]) => relative));
     if (targets.some((target) => !retained.has(target))) {
-      throw new CodexProError("A selected snapshot path is missing or excluded by the workspace snapshot policy.");
+      throw new WorkspaceError("A selected snapshot path is missing or excluded by the workspace snapshot policy.");
     }
   }
   await verifySource();

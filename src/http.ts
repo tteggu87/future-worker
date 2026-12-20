@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import metadata from "../package.json" with { type: "json" };
-import { DEFAULT_BLOCKED_GLOBS, MAX_BASH_TIMEOUT_MS, type BashMode, type WorkspaceConfig } from "./config.js";
+import { DEFAULT_BLOCKED_GLOBS, FUTURE_WORKER_EXTRA_BLOCKED_GLOBS, MAX_BASH_TIMEOUT_MS, type BashMode, type WorkspaceConfig } from "./config.js";
 import { DiagnosticsLog } from "./diagnostics.js";
 import { GeminiCodexDebate } from "./extensions/geminiCodexDebate.js";
 import { GeminiCodexTasks } from "./extensions/geminiCodexTasks.js";
@@ -12,6 +12,7 @@ import { GeminiJobs } from "./extensions/geminiJobs.js";
 import { sharedGeminiBlockedGlobs } from "./guard.js";
 import { createFutureWorkerServer } from "./mcp.js";
 import { loadPublishedSkills } from "./extensions/skillsCatalog.js";
+import { createRuntimeBashPolicyReader } from "./runtimePolicy.js";
 import { createVisualQa, type VisualQaOptions } from "./visualQa.js";
 import { VisualQa } from "./visualQa/runner.js";
 
@@ -25,6 +26,7 @@ export type StartBackendOptions = BaseOptions & {
   codexDebateConfig?: string;
   codexTaskConfig?: string;
   executionConfig?: string;
+  bashPolicyPath?: string;
   diagnosticsPath?: string;
   extraHealth?: () => Record<string, unknown>;
   onClose?: () => Promise<void> | void;
@@ -40,6 +42,7 @@ export async function startBackend({
   codexDebateConfig,
   codexTaskConfig,
   executionConfig,
+  bashPolicyPath,
   diagnosticsPath,
   extraHealth,
   onClose,
@@ -52,11 +55,21 @@ export async function startBackend({
   if (visualQaConfig && (!options.write || effectiveBashMode !== "full")) {
     throw new Error("Visual QA requires write and full Bash access.");
   }
+  if (visualQaConfig && bashPolicyPath) {
+    throw new Error("Legacy --visual-qa-config cannot be combined with --bash-policy. Use --visual-qa-full.");
+  }
   if (codexTaskConfig && !options.write) {
     throw new Error("Codex tasks require write access.");
   }
   const diagnostics = new DiagnosticsLog(diagnosticsPath);
   const allowedRoots = options.roots?.length ? [...new Set([options.root, ...options.roots])] : [options.root];
+  const resolveBashMode = createRuntimeBashPolicyReader({
+    policyPath: bashPolicyPath,
+    fallbackBashMode: effectiveBashMode,
+    writeEnabled: options.write,
+    allowedRoots,
+    onError: (reason) => diagnostics.record("policy", reason)
+  });
   const writableRoots = options.write
     ? (options.writableRoots?.length ? [...options.writableRoots] : allowedRoots)
     : [];
@@ -67,8 +80,7 @@ export async function startBackend({
     allowedRoots,
     blockedGlobs: sharedGeminiBlockedGlobs([
       ...DEFAULT_BLOCKED_GLOBS,
-      "**/.future-worker", "**/.future-worker/**", "**/.ssh", "**/.ssh/**",
-      "**/.npmrc", "**/.netrc", "**/.git-credentials", "**/id_ecdsa*", "**/.future-worker-write-*"
+      ...FUTURE_WORKER_EXTRA_BLOCKED_GLOBS
     ], contextDir),
     contextDir,
     exposeAbsolutePaths: false,
@@ -156,7 +168,8 @@ export async function startBackend({
       workspaces: allowedRoots.length,
       capabilities: {
         write: options.write,
-        bash_mode: effectiveBashMode,
+        bash_mode: resolveBashMode(),
+        bash_policy: Boolean(bashPolicyPath),
         images: options.images,
         checkpoints: Boolean(options.checkpoints?.length || options.checkpointStore),
         skills: Boolean(options.skillCatalogFile),
@@ -194,8 +207,11 @@ export async function startBackend({
     diagnostics.record("mcp", "request");
     const request = new AbortController();
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+    const liveBashMode = resolveBashMode();
     const mcp = createFutureWorkerServer({
       ...options,
+      bashMode: liveBashMode,
+      bashFull: liveBashMode === "full",
       visualQa,
       visualQaRunner,
       codexDebate,

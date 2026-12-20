@@ -8,7 +8,7 @@ import { checkpointConfigurations } from "../config.js";
 import { geminiGitChanges } from "../extensions/geminiWorkspace.js";
 import type { PublishedSkills } from "../extensions/skillsCatalog.js";
 import { repoTree } from "../fsOps.js";
-import { CodexProError, type Workspace } from "../guard.js";
+import { WorkspaceError, type Workspace } from "../guard.js";
 import { readBoundedText } from "../readPreview.js";
 import { searchWorkspace } from "../searchOps.js";
 import type { WorkspaceProject } from "../workspaceCatalog.js";
@@ -226,15 +226,15 @@ export function registerWorkspaceTools(
     annotations: READ_ONLY_ANNOTATIONS
   }, async (args) => {
     if (args.root !== undefined && args.path !== undefined && args.root !== args.path) {
-      throw new CodexProError("If root and path are both provided, they must match.");
+      throw new WorkspaceError("If root and path are both provided, they must match.");
     }
     const root = args.root ?? args.path;
     if ([root, args.project, args.workspace_id].filter((value) => value !== undefined).length > 1) {
-      throw new CodexProError("Choose one selector: project, workspace_id, or root/path.");
+      throw new WorkspaceError("Choose one selector: project, workspace_id, or root/path.");
     }
     const requiresSelector = workspaces.requiresWorkspaceId();
     if (requiresSelector && !root?.trim() && args.project === undefined && args.workspace_id === undefined) {
-      throw new CodexProError("Choose a registered workspace with its project alias or workspace_id.");
+      throw new WorkspaceError("Choose a registered workspace with its project alias or workspace_id.");
     }
     let selectedRoot = root;
     if (args.project !== undefined) {
@@ -243,9 +243,9 @@ export function registerWorkspaceTools(
       if (matches.length !== 1) {
         const ambiguous = projects.filter((project) => !project.alias && path.basename(project.root).trim().toLowerCase() === key);
         if (ambiguous.length > 1) {
-          throw new CodexProError(`Project alias is ambiguous. Use a workspace_id: ${ambiguous.map((project) => project.workspace_id).join(", ")}.`);
+          throw new WorkspaceError(`Project alias is ambiguous. Use a workspace_id: ${ambiguous.map((project) => project.workspace_id).join(", ")}.`);
         }
-        throw new CodexProError("Unknown project alias. Use list_workspaces to choose a project.");
+        throw new WorkspaceError("Unknown project alias. Use list_workspaces to choose a project.");
       }
       selectedRoot = matches[0].root;
     }

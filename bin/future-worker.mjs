@@ -18,9 +18,9 @@ Usage:
   future-worker setup [--update-workspaces] [--state-dir PATH] [--visual-qa-config PATH] [--visual-qa-full]
   future-worker serve --workspace PATH [--workspace PATH ...] (--tailscale | --origin https://host)
     [--funnel-port 443|8443|10000] [--state-dir PATH] [--port PORT]
-    [--update-workspaces] [--write] [--bash-safe | --bash-full] [--images]
+    [--update-workspaces] [--write] [--bash-safe | --bash-full] [--bash-policy PATH] [--images]
     [--checkpoint-dir PATH] [--skills-config PATH] [--diagnostics-log PATH]
-    [--visual-qa-config PATH | --visual-qa-full]
+    [--visual-qa-full | --visual-qa-config PATH (deprecated)]
     [--codex-debate-config PATH] [--codex-task-config PATH] [--execution-config PATH] [--allow-guest-command]
   future-worker enroll (--tailscale | --origin https://host) --redirect-uri URL
     [--funnel-port 443|8443|10000] [--state-dir PATH]
@@ -201,6 +201,12 @@ async function startRuntime({ values, signal }) {
   if (visualQaFull && !write) {
     throw new Error('--visual-qa-full requires explicit --write.');
   }
+  if (values['bash-policy'] && !write) {
+    throw new Error('--bash-policy requires explicit --write.');
+  }
+  if (values['bash-policy'] && values['visual-qa-config']) {
+    throw new Error('Legacy --visual-qa-config cannot be combined with --bash-policy. Use --visual-qa-full.');
+  }
   if (values['codex-task-config'] && !write) {
     throw new Error('--codex-task-config requires explicit --write.');
   }
@@ -225,6 +231,9 @@ async function startRuntime({ values, signal }) {
   }
   const diagnosticsPath = values['diagnostics-log']
     ? assertSeparatePrivatePath(values['diagnostics-log'], 'The diagnostics log path', [...roots, stateDir])
+    : undefined;
+  const bashPolicyPath = values['bash-policy']
+    ? assertSeparatePrivatePath(values['bash-policy'], 'The bash policy path', [...roots, stateDir])
     : undefined;
   const allowGuestCommand = Boolean(values['allow-guest-command']);
   if (allowGuestCommand && !values['execution-config']) {
@@ -269,6 +278,7 @@ async function startRuntime({ values, signal }) {
       images,
       checkpoints,
       skillCatalogFile: values['skills-config'],
+      bashPolicyPath,
       diagnosticsPath,
       visualQaConfig: visualQa?.config,
       visualQaFull,
@@ -321,7 +331,10 @@ async function startRuntime({ values, signal }) {
 
   console.log(`Gemini MCP URL ${origin}/mcp`);
   console.log(`HTTPS proxy destination http://${loopback}:${port}`);
-  if (visualQa) console.log('Google Drive Visual QA enabled for this project.');
+  if (visualQa) {
+    console.log('Google Drive Visual QA enabled for this project.');
+    console.error('Future Worker: [deprecated] --visual-qa-config is deprecated and supports a single workspace only. Migrate to --visual-qa-full (see docs/visual-qa-migration.md).');
+  }
   return { origin, stateDir, close: () => close(), done, updateWorkspaces };
 }
 
@@ -348,6 +361,7 @@ function parseOptions(command, args) {
     write: { type: 'boolean' },
     'bash-safe': { type: 'boolean' },
     'bash-full': { type: 'boolean' },
+    'bash-policy': { type: 'string' },
     images: { type: 'boolean' },
     'checkpoint-dir': { type: 'string' },
     'skills-config': { type: 'string' },

@@ -2,8 +2,8 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
-import type { CodexProConfig } from "../config.js";
-import { CodexProError, isSubpath, PathGuard, type Workspace } from "../guard.js";
+import type { WorkspaceConfig } from "../config.js";
+import { WorkspaceError, isSubpath, PathGuard, type Workspace } from "../guard.js";
 import { pathRedactions, redactPathsInText, type PathRedactions } from "../pathLabels.js";
 import { hasSecretValue } from "../redact.js";
 import { workspaceIdForRoot } from "../workspaceCatalog.js";
@@ -17,7 +17,7 @@ const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const SAFE_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
 const PRIVATE_NAME = /^(?:node_modules|credentials(?:[._-]|$)|secrets?(?:[._-]|$)|id_(?:rsa|ed25519)(?:[._-]|$))|\.(?:key|pem|p12|pfx|kdbx)$/i;
 const UTF8 = { fatal: true, ignoreBOM: true };
-type CatalogConfig = Pick<CodexProConfig,
+type CatalogConfig = Pick<WorkspaceConfig,
   "allowedRoots" | "blockedGlobs" | "contextDir" | "exposeAbsolutePaths" | "geminiProfile" | "skillCatalogFile">;
 const catalogPolicy = z.strictObject({
   version: z.literal(1),
@@ -108,7 +108,7 @@ function readPolicy(config: CatalogConfig, filename: string): z.infer<typeof cat
     if (config.allowedRoots.some((root) => isSubpath(canonical, root))) throw new Error();
     return catalogPolicy.parse(JSON.parse(decode(readRegularFile(canonical, MAX_POLICY_BYTES, true))));
   } catch {
-    throw new CodexProError("Skill catalog must be an owner-only version 1 JSON regular file outside all registered workspaces.");
+    throw new WorkspaceError("Skill catalog must be an owner-only version 1 JSON regular file outside all registered workspaces.");
   }
 }
 
@@ -287,7 +287,7 @@ export class PublishedSkills {
   list(cursor?: string): { skills: SkillManifestEntry[]; nextCursor?: string } {
     const start = cursor === undefined ? 0 : Number(cursor);
     if (cursor !== undefined && (!/^[1-9][0-9]{0,2}$/.test(cursor) || start % PAGE_SIZE !== 0 || start >= this.entries.length)) {
-      throw new CodexProError("Unknown skill catalog cursor");
+      throw new WorkspaceError("Unknown skill catalog cursor");
     }
     const end = start + PAGE_SIZE;
     return {
@@ -312,16 +312,16 @@ export class PublishedSkills {
   }
 
   load(workspace: Workspace, options: LoadPublishedSkillOptions): LoadedPublishedSkill {
-    if (options.source && options.source !== "workspace") throw new CodexProError("Published skills use workspace source.");
+    if (options.source && options.source !== "workspace") throw new WorkspaceError("Published skills use workspace source.");
     const entry = this.entries.find((candidate) => candidate.workspaceRoot === workspace.root &&
       candidate.manifest.frontmatter.name === options.name.trim() &&
       (!options.path || options.path.trim() === `$WORKSPACE/${candidate.directory}/SKILL.md`));
-    if (!entry) throw new CodexProError("Published skill not found in this workspace.");
+    if (!entry) throw new WorkspaceError("Published skill not found in this workspace.");
     const file = entry.files.get(options.subpath ?? "SKILL.md");
-    if (!file) throw new CodexProError("Published skill resource not found.");
+    if (!file) throw new WorkspaceError("Published skill resource not found.");
     const wanted = file.bytes.subarray(0, options.maxBytes);
     if ("blob" in file.resource && wanted.length !== file.bytes.length) {
-      throw new CodexProError("Published binary skill asset exceeds max_bytes. Use the MCP resource URI instead.");
+      throw new WorkspaceError("Published binary skill asset exceeds max_bytes. Use the MCP resource URI instead.");
     }
     const text = "text" in file.resource
       ? new TextDecoder("utf-8", UTF8).decode(wanted, { stream: wanted.length < file.bytes.length })
@@ -362,8 +362,8 @@ export function loadPublishedSkills(config: CatalogConfig, workspace?: Pick<Work
   let catalog = publishedCatalogs.get(config);
   if (!catalog) {
     const policy = readPolicy(config, config.skillCatalogFile);
-    const guard = new PathGuard(config as CodexProConfig);
-    const labels = pathRedactions(config as CodexProConfig);
+    const guard = new PathGuard(config as WorkspaceConfig);
+    const labels = pathRedactions(config as WorkspaceConfig);
     const entries: PublishedEntry[] = [];
     let remaining = MAX_CATALOG_BYTES;
     for (const [index, item] of policy.skills.entries()) {
@@ -373,7 +373,7 @@ export function loadPublishedSkills(config: CatalogConfig, workspace?: Pick<Work
         remaining -= used;
         entries.push(entry);
       } catch {
-        throw new CodexProError(`Skill catalog entry ${index + 1} has an invalid workspace, path, file, or frontmatter.`);
+        throw new WorkspaceError(`Skill catalog entry ${index + 1} has an invalid workspace, path, file, or frontmatter.`);
       }
     }
     catalog = new PublishedSkills(entries.sort((a, b) => a.manifest.uri.localeCompare(b.manifest.uri)));

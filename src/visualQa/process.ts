@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { terminateProcessTree } from "../bashOps.js";
 import { syncPrivateStateDirectory, writePrivateStateFile } from "../extensions/tasksStore.js";
-import { CodexProError, isSubpath } from "../guard.js";
+import { WorkspaceError, isSubpath } from "../guard.js";
 import { redactSensitiveText } from "../redact.js";
 import { VISUAL_KILL_GRACE_MS, type SupervisorReply } from "./processSupervisor.js";
 
@@ -19,8 +19,8 @@ const BROWSER_LAUNCH = "visual-browser-launch";
 const readProcessTable = promisify(execFile);
 export const VISUAL_CLEANUP_UNCONFIRMED = "visual_process_cleanup_unconfirmed";
 
-export function visualCleanupError(): CodexProError {
-  return new CodexProError("Could not confirm Visual QA process tree cleanup.", VISUAL_CLEANUP_UNCONFIRMED);
+export function visualCleanupError(): WorkspaceError {
+  return new WorkspaceError("Could not confirm Visual QA process tree cleanup.", VISUAL_CLEANUP_UNCONFIRMED);
 }
 
 function groupExists(pid: number): boolean {
@@ -139,7 +139,7 @@ export async function visualGroupOwnsPort(groupId: number, port: number, signal:
   } catch (error) {
     signal.throwIfAborted();
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      throw new CodexProError("Visual QA cannot verify managed server ownership on this host.");
+      throw new WorkspaceError("Visual QA cannot verify managed server ownership on this host.");
     }
     return false;
   }
@@ -182,7 +182,7 @@ export async function resolveVisualExecutable(name: string, cwd: string): Promis
   const forbidden = (entry: string) => SHELL.test(path.basename(entry)) ||
     (process.platform === "win32" && WINDOWS_WRAPPER.test(entry));
   if (forbidden(name)) {
-    throw new CodexProError("Visual QA requires an approved direct executable.");
+    throw new WorkspaceError("Visual QA requires an approved direct executable.");
   }
   for (const candidate of candidates) {
     try {
@@ -196,7 +196,7 @@ export async function resolveVisualExecutable(name: string, cwd: string): Promis
       // Try the next absolute PATH entry.
     }
   }
-  throw new CodexProError("The approved Visual QA executable is unavailable.");
+  throw new WorkspaceError("The approved Visual QA executable is unavailable.");
 }
 
 interface VisualProcessOptions {
@@ -245,7 +245,7 @@ export async function captureVisualCommandOutput(argv: readonly string[], option
 async function launchVisualProcess(argv: readonly string[], options: VisualProcessOptions, raw?: RawCaptureOptions):
   Promise<VisualProcess<VisualProcessExit & { raw?: VisualProcessRawOutput }>> {
   const [name, ...args] = argv;
-  if (!name) throw new CodexProError("An approved Visual QA executable is required.");
+  if (!name) throw new WorkspaceError("An approved Visual QA executable is required.");
   options.signal.throwIfAborted();
   const executable = raw ? name : await resolveVisualExecutable(name, options.cwd);
   const scratch = raw ? undefined : await fs.mkdtemp(path.join(options.processStateDir ?? os.tmpdir(), "future-worker-visual-process-"));
@@ -320,7 +320,7 @@ async function launchVisualProcess(argv: readonly string[], options: VisualProce
         }
         if (launchFailed || cleanupFailed) {
           reject(cleanupFailed ? visualCleanupError()
-            : new CodexProError("Could not launch the approved Visual QA executable."));
+            : new WorkspaceError("Could not launch the approved Visual QA executable."));
           return;
         }
         if (raw) {
@@ -362,7 +362,7 @@ async function launchVisualProcess(argv: readonly string[], options: VisualProce
       }
     };
   } catch (error) {
-    if (scratch && (!(error instanceof CodexProError) || error.failureKind !== VISUAL_CLEANUP_UNCONFIRMED)) {
+    if (scratch && (!(error instanceof WorkspaceError) || error.failureKind !== VISUAL_CLEANUP_UNCONFIRMED)) {
       await fs.rm(scratch, { recursive: true, force: true });
     }
     throw error;
@@ -374,6 +374,6 @@ export async function runVisualCommand(argv: readonly string[], options: VisualP
   const { code, log } = await child.finished;
   options.signal.throwIfAborted();
   if (code !== 0) {
-    throw new CodexProError(`Visual QA command failed (${code ?? "terminated"}).${log ? "\n" + log : ""}`);
+    throw new WorkspaceError(`Visual QA command failed (${code ?? "terminated"}).${log ? "\n" + log : ""}`);
   }
 }

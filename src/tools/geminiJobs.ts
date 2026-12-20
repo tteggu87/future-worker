@@ -7,7 +7,7 @@ import { visualJobResult } from "./visualQa.js";
 import { codexTaskResult } from "./codexTasks.js";
 import { applyGeminiReviewPatch, MAX_GEMINI_PATCH_PATHS } from "../extensions/geminiPatch.js";
 import { sha256 } from "../fsOps.js";
-import { CodexProError, type Workspace, type WorkspaceManager } from "../guard.js";
+import { WorkspaceError, type Workspace, type WorkspaceManager } from "../guard.js";
 import type { CheckpointJournal } from "./checkpoint.js";
 import {
   HANDOFF_WRITE_ANNOTATIONS, LOCAL_WRITE_ANNOTATIONS, READ_ONLY_ANNOTATIONS, WORKSPACE_ID_DESCRIPTION, textResult,
@@ -107,7 +107,7 @@ export function registerGeminiJobTools(
           "No approved presets for this workspace. Ask the operator to register a preset in VM execution settings. The base guest includes python3 and ruff.",
           { presets });
       }
-      if (!args.operation_id) throw new CodexProError("Provide an operation_id to start a job.");
+      if (!args.operation_id) throw new WorkspaceError("Provide an operation_id to start a job.");
       const submitted = jobs.submit(workspace, { preset: args.preset, operationId: args.operation_id, timeoutMs: args.timeout_ms, snapshotPaths: args.snapshot_paths },
         { allowGuestCommand: false });
       return submission(jobs, workspace, submitted, args.wait_ms, signal);
@@ -155,7 +155,7 @@ export function registerGeminiJobTools(
         ? await tasks.wait(workspace, args.job_id, waitMs, waitSignal(requestSignal, signal))
         : tasks.get(workspace, args.job_id), tasks.waitLimit);
     }
-    if (!jobs) throw new CodexProError("Job was not found for this workspace.");
+    if (!jobs) throw new WorkspaceError("Job was not found for this workspace.");
     const waitMs = args.wait_ms ? Math.min(args.wait_ms, jobs.waitLimit) : 0;
     const job = waitMs
       ? await jobs.wait(workspace, args.job_id, waitMs, waitSignal(requestSignal, signal))
@@ -172,7 +172,7 @@ export function registerGeminiJobTools(
     const workspace = workspaces.getWorkspace(args.workspace_id);
     if (visualQa && VISUAL_JOB_ID.test(args.job_id)) return visualJobResult(visualQa.cancel(workspace, args.job_id));
     if (tasks && CODEX_TASK_JOB_ID.test(args.job_id)) return codexTaskResult(tasks.cancel(workspace, args.job_id), tasks.waitLimit);
-    if (!jobs) throw new CodexProError("Job was not found for this workspace.");
+    if (!jobs) throw new WorkspaceError("Job was not found for this workspace.");
     const job = jobs.cancel(workspace, args.job_id);
     return textResult([`Job status: ${job.status}`, jobIssueText(job, job.message), jobProgressText(job)].filter(Boolean).join("\n"), { ...job });
   });
@@ -200,28 +200,28 @@ export function registerGeminiReviewApplyTool(
     const job = jobs.get(workspace, args.job_id);
     const review = job.review_diff;
     if (job.status !== "succeeded" || review?.status !== "complete") {
-      throw new CodexProError("Use a successful workspace job with a complete VM review diff.");
+      throw new WorkspaceError("Use a successful workspace job with a complete VM review diff.");
     }
     const available = new Map(review.changes.map(change => [change.path, change]));
-    if (available.size !== review.changes.length) throw new CodexProError("The VM review contains duplicate paths.");
+    if (available.size !== review.changes.length) throw new WorkspaceError("The VM review contains duplicate paths.");
     const paths: string[] = [...(args.paths ?? available.keys())];
     if (!paths.length || paths.length > MAX_GEMINI_PATCH_PATHS || new Set(paths).size !== paths.length) {
-      throw new CodexProError(`Select 1 to ${MAX_GEMINI_PATCH_PATHS} unique VM review paths.`);
+      throw new WorkspaceError(`Select 1 to ${MAX_GEMINI_PATCH_PATHS} unique VM review paths.`);
     }
     const changes = paths.sort().map(relative => {
       const change = available.get(relative);
-      if (!change) throw new CodexProError("Select exact paths from this VM review diff.");
+      if (!change) throw new WorkspaceError("Select exact paths from this VM review diff.");
       return change;
     });
     const preview = reviewDiffText({ ...review, changes }, MAX_APPLY_REVIEW_PREVIEW_BYTES);
     if (!preview.complete) {
-      throw new CodexProError("The selected VM review diff exceeds the 32 KiB full preview limit. Select fewer paths or request a smaller guest change.");
+      throw new WorkspaceError("The selected VM review diff exceeds the 32 KiB full preview limit. Select fewer paths or request a smaller guest change.");
     }
     const dryRun = args.dry_run !== false;
     const previewSha = sha256(JSON.stringify(["vm-review-apply-v1", workspace.id, job.job_id,
       changes.map(({ path, before_sha256, unified_diff }) => [path, before_sha256, unified_diff])]));
     if (!dryRun && args.preview_sha256 !== previewSha) {
-      throw new CodexProError("Preview this VM review selection before applying and provide its current preview_sha256.");
+      throw new WorkspaceError("Preview this VM review selection before applying and provide its current preview_sha256.");
     }
     const result = await applyGeminiReviewPatch(config, guard, workspace, { changes, dryRun }, checkpointStore);
     const applied = dryRun ? 0 : result.changedFiles;

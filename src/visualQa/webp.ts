@@ -3,7 +3,7 @@ import { constants, type Stats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
-import { CodexProError } from "../guard.js";
+import { WorkspaceError } from "../guard.js";
 import { identifyImage } from "../imageOps.js";
 import {
   MAX_VISUAL_BYTES, MAX_VISUAL_DIMENSION, MAX_VISUAL_PIXELS, MAX_VISUAL_SHOTS, VISUAL_QUALITY,
@@ -43,7 +43,7 @@ const captureManifestSchema = z.strictObject({
 });
 
 function invalidWebp(message: string): never {
-  throw new CodexProError(message);
+  throw new WorkspaceError(message);
 }
 
 export function visualWebpDimensions(bytes: Buffer): { width: number; height: number } {
@@ -74,7 +74,7 @@ export async function decodeVisualWebp(bytes: Buffer): Promise<{ data: Buffer; w
   const { width, height } = visualWebpDimensions(bytes);
   const sharp = await loadOptionalSharp();
   if (!sharp) {
-    throw new CodexProError("Visual WebP pixel decoding requires the optional 'sharp' package (npm install sharp).", "sharp_unavailable");
+    throw new WorkspaceError("Visual WebP pixel decoding requires the optional 'sharp' package (npm install sharp).", "sharp_unavailable");
   }
   let decoded: { data: Buffer; info: { width: number; height: number; channels: number } };
   try {
@@ -106,7 +106,7 @@ async function ownedStagingDirectory(directory: string): Promise<StagingDirector
   const identity = await fs.lstat(canonical);
   if (!identity.isDirectory() || (typeof process.getuid === "function" &&
       (identity.uid !== process.getuid() || (identity.mode & 0o077) !== 0))) {
-    throw new CodexProError("Visual staging path must be a private, owned directory.");
+    throw new WorkspaceError("Visual staging path must be a private, owned directory.");
   }
   return { path: canonical, identity };
 }
@@ -114,7 +114,7 @@ async function ownedStagingDirectory(directory: string): Promise<StagingDirector
 async function assertStagingDirectory(staging: StagingDirectory): Promise<void> {
   const current = await fs.lstat(staging.path);
   if (!current.isDirectory() || !sameIdentity(staging.identity, current)) {
-    throw new CodexProError("Visual staging directory changed during capture processing.");
+    throw new WorkspaceError("Visual staging directory changed during capture processing.");
   }
 }
 
@@ -126,13 +126,13 @@ async function safeStagedRead(staging: StagingDirectory, fileName: string, maxBy
   const validFile = (stat: Stats) => stat.isFile() && stat.nlink === 1 && stat.size <= maxBytes &&
     (typeof process.getuid !== "function" || stat.uid === process.getuid());
   if (!validFile(beforeOpen)) {
-    throw new CodexProError(`Visual output ${fileName} must be a regular file under the ${maxBytes}-byte limit.`);
+    throw new WorkspaceError(`Visual output ${fileName} must be a regular file under the ${maxBytes}-byte limit.`);
   }
   const handle = await fs.open(filePath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {
     const stat = await handle.stat();
     if (!validFile(stat) || !sameIdentity(beforeOpen, stat)) {
-      throw new CodexProError(`Visual output ${fileName} changed before it could be read.`);
+      throw new WorkspaceError(`Visual output ${fileName} changed before it could be read.`);
     }
     const bytes = Buffer.alloc(stat.size + 1);
     let offset = 0;
@@ -147,7 +147,7 @@ async function safeStagedRead(staging: StagingDirectory, fileName: string, maxBy
     await assertStagingDirectory(staging);
     if (offset !== stat.size || after.mtimeMs !== stat.mtimeMs || after.ctimeMs !== stat.ctimeMs ||
         !validFile(after) || !validFile(current) || !sameIdentity(stat, current)) {
-      throw new CodexProError(`Visual output ${fileName} changed while being read.`);
+      throw new WorkspaceError(`Visual output ${fileName} changed while being read.`);
     }
     return { bytes: bytes.subarray(0, offset), identity: after };
   } finally {
@@ -158,12 +158,12 @@ async function safeStagedRead(staging: StagingDirectory, fileName: string, maxBy
 export async function readNormalizedWebp(filename: string, asset: VisualAsset, signal: AbortSignal): Promise<Buffer> {
   if (path.basename(filename) !== asset.fileName || asset.fileName !== `${asset.id}.webp` ||
       !visualIdSchema.safeParse(asset.id).success) {
-    throw new CodexProError("Visual cache filename does not match the shot ID.");
+    throw new WorkspaceError("Visual cache filename does not match the shot ID.");
   }
   const staging = await ownedStagingDirectory(path.dirname(filename));
   const { bytes } = await safeStagedRead(staging, asset.fileName, MAX_VISUAL_BYTES, signal);
   if (bytes.length !== asset.bytes || createHash("sha256").update(bytes).digest("hex") !== asset.sha256) {
-    throw new CodexProError("Visual cache file differs from the recorded asset.");
+    throw new WorkspaceError("Visual cache file differs from the recorded asset.");
   }
   return bytes;
 }
@@ -174,12 +174,12 @@ async function readCaptureMetadata(staging: StagingDirectory, actualShots: Set<s
   try {
     parsed = captureManifestSchema.parse(JSON.parse(bytes.toString("utf8")));
   } catch {
-    throw new CodexProError("Invalid visual capture-manifest.json schema.");
+    throw new WorkspaceError("Invalid visual capture-manifest.json schema.");
   }
   const byShot = new Map<string, VisualShotMetadata>();
   for (const { id, fileName, ...metadata } of parsed.assets) {
     if (!actualShots.has(id) || byShot.has(id) || (fileName !== undefined && fileName !== `${id}.webp`)) {
-      throw new CodexProError("Capture manifest contains an unknown shot, duplicate ID, or mismatched filename.");
+      throw new WorkspaceError("Capture manifest contains an unknown shot, duplicate ID, or mismatched filename.");
     }
     byShot.set(id, metadata);
   }
@@ -203,7 +203,7 @@ async function replaceNormalizedFile(staging: StagingDirectory, fileName: string
     await assertStagingDirectory(staging);
     if (!current.isFile() || current.nlink !== 1 || !sameIdentity(current, original) ||
         current.mtimeMs !== original.mtimeMs || current.ctimeMs !== original.ctimeMs) {
-      throw new CodexProError(`Visual output ${fileName} changed before normalization finished.`);
+      throw new WorkspaceError(`Visual output ${fileName} changed before normalization finished.`);
     }
     await fs.rename(temporary, target);
     created = false;
@@ -218,7 +218,7 @@ async function listStagedCaptures(staging: StagingDirectory, signal: AbortSignal
   for await (const entry of entries) {
     signal.throwIfAborted();
     names.push(entry.name);
-    if (names.length > MAX_STAGING_ENTRIES) throw new CodexProError("Visual staging contains too many entries.");
+    if (names.length > MAX_STAGING_ENTRIES) throw new WorkspaceError("Visual staging contains too many entries.");
   }
   await assertStagingDirectory(staging);
   return names;
@@ -237,11 +237,11 @@ export async function normalizeVisualAssets({ directory, expectedShots, adapter,
   const actualShots = new Set(shotIds);
   if (!shotIds.length || shotIds.length > MAX_VISUAL_SHOTS || actualShots.size !== shotIds.length ||
       shotIds.some((id) => !visualIdSchema.safeParse(id).success || !files.includes(`${id}.webp`))) {
-    throw new CodexProError("Visual capture must produce valid, distinct .webp files.");
+    throw new WorkspaceError("Visual capture must produce valid, distinct .webp files.");
   }
   if (expectedShots && (shotIds.length !== expectedShots.length || new Set(expectedShots).size !== shotIds.length ||
       expectedShots.some((id) => !actualShots.has(id)))) {
-    throw new CodexProError("Visual capture outputs do not match the selected shots.");
+    throw new WorkspaceError("Visual capture outputs do not match the selected shots.");
   }
   const manifest = files.includes(MANIFEST_NAME) ? await readCaptureMetadata(staging, actualShots, signal) : undefined;
   const sharp = await loadOptionalSharp();
@@ -253,7 +253,7 @@ export async function normalizeVisualAssets({ directory, expectedShots, adapter,
     const details = metadata?.[id] ?? manifest?.get(id);
     const viewport = details?.viewport ?? { name: id, width, height, deviceScaleFactor: 1 };
     if (viewport.width !== width || viewport.height !== height || viewport.deviceScaleFactor !== 1) {
-      throw new CodexProError(`Visual shot ${id} does not match its declared DPR 1 viewport.`);
+      throw new WorkspaceError(`Visual shot ${id} does not match its declared DPR 1 viewport.`);
     }
     let image: Buffer = source.bytes;
     if (adapter === "command" && sharp) {
@@ -262,7 +262,7 @@ export async function normalizeVisualAssets({ directory, expectedShots, adapter,
     }
     signal.throwIfAborted();
     if (image.length > MAX_VISUAL_BYTES) {
-      throw new CodexProError(
+      throw new WorkspaceError(
         adapter === "command" && !sharp
           ? `Visual shot ${id} exceeds 256 KiB and optional 'sharp' is not installed to re-encode it (install sharp or reduce capture size).`
           : `Visual shot ${id} exceeds 256 KiB at quality ${VISUAL_QUALITY}.`

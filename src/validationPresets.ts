@@ -5,8 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
 import { terminateProcessTree } from "./bashOps.js";
-import type { CodexProConfig } from "./config.js";
-import { CodexProError, isSubpath, type PathGuard, type Workspace } from "./guard.js";
+import type { WorkspaceConfig } from "./config.js";
+import { WorkspaceError, isSubpath, type PathGuard, type Workspace } from "./guard.js";
 import { redactSensitiveText } from "./redact.js";
 import { profilePathForRoot } from "./profileStore.js";
 import { visualIdSchema, visualPresetRegistrySchema } from "./visualQa/types.js";
@@ -29,7 +29,7 @@ const visualProfileSchema = z.object({
   visualPresets: visualPresetRegistrySchema
 });
 
-export function loadVisualProfile(config: CodexProConfig, root: string) {
+export function loadVisualProfile(config: WorkspaceConfig, root: string) {
   const filename = profilePathForRoot(root);
   try {
     const directory = path.dirname(filename);
@@ -46,7 +46,7 @@ export function loadVisualProfile(config: CodexProConfig, root: string) {
     if (profile.root !== root) throw new Error("Profile root mismatch.");
     return profile;
   } catch {
-    throw new CodexProError("Visual QA requires an owner-only profile with an approved alias and valid presets.");
+    throw new WorkspaceError("Visual QA requires an owner-only profile with an approved alias and valid presets.");
   }
 }
 type PresetEntry = z.infer<typeof presetFileSchema>["presets"][number];
@@ -69,14 +69,14 @@ export interface ValidationPresetResult {
   stopReason?: "timeout" | "output_limit" | "cancelled";
 }
 
-function enabled(config: CodexProConfig): boolean {
+function enabled(config: WorkspaceConfig): boolean {
   return (process.platform === "darwin" || process.platform === "linux") &&
     !config.geminiProfile && config.bashMode !== "off" &&
     !config.bashSessionId && !config.requireBashSession;
 }
 
-function readOperatorFile(config: CodexProConfig, filename: string): Buffer {
-  const invalidFile = () => new CodexProError("Validation preset file must be a private, owned regular file outside all allowed workspace roots.");
+function readOperatorFile(config: WorkspaceConfig, filename: string): Buffer {
+  const invalidFile = () => new WorkspaceError("Validation preset file must be a private, owned regular file outside all allowed workspace roots.");
   if (!path.isAbsolute(filename)) throw invalidFile();
   let fd: number | undefined;
   try {
@@ -140,7 +140,7 @@ function executableIdentity(entry: PresetEntry): { path: string; stat: fs.Stats 
 }
 
 export function loadValidationPresets(
-  config: CodexProConfig,
+  config: WorkspaceConfig,
   filename = process.env.FUTURE_WORKER_VALIDATION_PRESETS_FILE ?? process.env.CODEXPRO_VALIDATION_PRESETS_FILE
 ): ValidationPreset[] {
   if (!filename || !enabled(config)) return [];
@@ -149,7 +149,7 @@ export function loadValidationPresets(
   try {
     entries = presetFileSchema.parse(JSON.parse(bytes.toString("utf8"))).presets;
   } catch {
-    throw new CodexProError("Invalid validation preset JSON or schema.");
+    throw new WorkspaceError("Invalid validation preset JSON or schema.");
   }
   const keys = new Set<string>();
   return entries.map((entry) => {
@@ -169,7 +169,7 @@ export function loadValidationPresets(
       const identity = executableIdentity(preset);
       return { ...preset, realExecutable: identity.path, executableIdentity: identity.stat };
     } catch {
-      throw new CodexProError(`Validation preset "${entry.id}" has an invalid workspace, path, or executable configuration.`);
+      throw new WorkspaceError(`Validation preset "${entry.id}" has an invalid workspace, path, or executable configuration.`);
     }
   });
 }
@@ -197,17 +197,17 @@ function commandArgs(preset: ValidationPreset, workspace: Workspace, guard: Path
 }
 
 export async function runValidationPreset(
-  config: CodexProConfig,
+  config: WorkspaceConfig,
   guard: PathGuard,
   workspace: Workspace,
   presets: readonly ValidationPreset[],
   presetId: string,
   signal?: AbortSignal
 ): Promise<ValidationPresetResult> {
-  if (!enabled(config)) throw new CodexProError("Validation presets are unavailable in this profile.");
-  if (!config.allowedRoots.includes(workspace.root)) throw new CodexProError("Select a registered workspace to run a validation preset.");
+  if (!enabled(config)) throw new WorkspaceError("Validation presets are unavailable in this profile.");
+  if (!config.allowedRoots.includes(workspace.root)) throw new WorkspaceError("Select a registered workspace to run a validation preset.");
   const preset = presets.find((entry) => entry.workspaceRoot === workspace.root && entry.id === presetId);
-  if (!preset) throw new CodexProError("This validation preset is not registered for the workspace.");
+  if (!preset) throw new WorkspaceError("This validation preset is not registered for the workspace.");
   let args: string[];
   try {
     if (fs.realpathSync(workspace.root) !== workspace.root) throw new Error("workspace changed");
@@ -218,20 +218,20 @@ export async function runValidationPreset(
     }
     args = commandArgs(preset, workspace, guard);
   } catch {
-    throw new CodexProError("A validation preset target or executable is unavailable or changed. Check the local configuration.");
+    throw new WorkspaceError("A validation preset target or executable is unavailable or changed. Check the local configuration.");
   }
-  if (signal?.aborted) throw new CodexProError("Validation preset was cancelled before launch.");
+  if (signal?.aborted) throw new WorkspaceError("Validation preset was cancelled before launch.");
 
   const scratch = await fsp.mkdtemp(path.join(os.tmpdir(), "future-worker-validation-"));
   try {
-    if (signal?.aborted) throw new CodexProError("Validation preset was cancelled before launch.");
+    if (signal?.aborted) throw new WorkspaceError("Validation preset was cancelled before launch.");
     return await runBounded(preset, args, scratch, config, signal);
   } finally {
     await fsp.rm(scratch, { recursive: true, force: true });
   }
 }
 
-function runBounded(preset: ValidationPreset, args: string[], scratch: string, config: CodexProConfig, signal?: AbortSignal): Promise<ValidationPresetResult> {
+function runBounded(preset: ValidationPreset, args: string[], scratch: string, config: WorkspaceConfig, signal?: AbortSignal): Promise<ValidationPresetResult> {
   const started = Date.now();
   const timeoutMs = Math.min(60_000, config.maxBashTimeoutMs);
   const child = spawn(preset.executable, args, {
@@ -288,7 +288,7 @@ function runBounded(preset: ValidationPreset, args: string[], scratch: string, c
       if (killTimer) clearTimeout(killTimer);
       signal?.removeEventListener("abort", onAbort);
       if (launchFailed) {
-        reject(new CodexProError("Could not launch the validation preset."));
+        reject(new WorkspaceError("Could not launch the validation preset."));
         return;
       }
       let displayRemaining = config.maxOutputBytes;

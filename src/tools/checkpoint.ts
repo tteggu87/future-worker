@@ -1,14 +1,14 @@
 import { z } from "zod";
-import type { CodexProConfig } from "../config.js";
+import type { WorkspaceConfig } from "../config.js";
 import { invalidateWorkspaceAnalysis } from "../analysis/index.js";
 import { CHECKPOINT_ID, checkpointMetadataNotice, MAX_CHECKPOINT_PATHS, type CheckpointStore } from "../extensions/checkpoint.js";
-import { CodexProError, type WorkspaceManager } from "../guard.js";
+import { WorkspaceError, type WorkspaceManager } from "../guard.js";
 import { LOCAL_WRITE_ANNOTATIONS, READ_ONLY_ANNOTATIONS, textResult, type RegisterTool } from "./contracts.js";
 
 export type CheckpointJournal = Pick<CheckpointStore, "appliesTo" | "overlaps" | "list" | "restore" | "record">;
 
 export function registerCheckpointTools(
-  register: RegisterTool, config: CodexProConfig, workspaces: WorkspaceManager, store: CheckpointJournal
+  register: RegisterTool, config: WorkspaceConfig, workspaces: WorkspaceManager, store: CheckpointJournal
 ): void {
   const gemini = config.geminiProfile;
   const workspace_id = gemini && workspaces.requiresWorkspaceId() ? z.string().min(1) : z.string().optional();
@@ -16,7 +16,7 @@ export function registerCheckpointTools(
   function workspaceFor(id?: string) {
     const workspace = workspaces.getWorkspace(id);
     if (gemini && (!config.geminiWritableRoots?.includes(workspace.root) || !store.appliesTo(workspace))) {
-      throw new CodexProError("Checkpoints are unavailable for this workspace.");
+      throw new WorkspaceError("Checkpoints are unavailable for this workspace.");
     }
     return workspace;
   }
@@ -49,10 +49,10 @@ export function registerCheckpointTools(
     const workspace = workspaceFor(args.workspace_id);
     const applying = args.dry_run === false;
     if (applying && !config.geminiCheckpointRestoreRoots?.includes(workspace.root)) {
-      throw new CodexProError("Applying a checkpoint restore is disabled for this workspace.");
+      throw new WorkspaceError("Applying a checkpoint restore is disabled for this workspace.");
     }
     if (applying && !args.preview_fingerprint) {
-      throw new CodexProError("Preview the restore first and provide its fingerprint.");
+      throw new WorkspaceError("Preview the restore first and provide its fingerprint.");
     }
     const result = await store.restore(workspace, args.checkpoint_id, {
       paths: args.paths,
@@ -60,7 +60,7 @@ export function registerCheckpointTools(
       restrictPaths: gemini,
       ...(applying && { beforeRestore: async (preview: { fingerprint: string }) => {
         if (preview.fingerprint !== args.preview_fingerprint) {
-          throw new CodexProError("Checkpoint restore preview changed. Run a new dry run.");
+          throw new WorkspaceError("Checkpoint restore preview changed. Run a new dry run.");
         }
       } })
     });

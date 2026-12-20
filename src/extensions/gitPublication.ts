@@ -1,9 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
-import type { CodexProConfig } from "../config.js";
+import type { WorkspaceConfig } from "../config.js";
 import { sha256, withFileWriteLocks } from "../fsOps.js";
-import { CodexProError, PathGuard, type Workspace } from "../guard.js";
+import { WorkspaceError, PathGuard, type Workspace } from "../guard.js";
 import type { CodexTaskChange } from "./codexTaskCandidate.js";
 import type { GitPublishSettings } from "./geminiCodexTasks.js";
 import { cleanGeminiJobOutput, geminiPrivatePath, readGeminiPrivateFile, validGeminiSnapshotTarget } from "./geminiJobQueue.js";
@@ -30,7 +30,7 @@ type AppliedJob = {
   proposal_sha256: string;
   changes: CodexTaskChange[];
 };
-const unavailable = () => new CodexProError("The private Git publication receipt is unavailable.", "git_receipt_unavailable");
+const unavailable = () => new WorkspaceError("The private Git publication receipt is unavailable.", "git_receipt_unavailable");
 
 function publicReceipt(receipt: Receipt) {
   const { status, remote, branch, base_oid, commit_oid } = receipt;
@@ -42,7 +42,7 @@ export class GitPublications {
   private readonly active = new Set<Promise<unknown>>();
   private readonly shutdown = new AbortController();
 
-  constructor(private readonly config: CodexProConfig, queueDirectory: string) {
+  constructor(private readonly config: WorkspaceConfig, queueDirectory: string) {
     this.directory = path.join(queueDirectory, "git-publications");
   }
 
@@ -82,7 +82,7 @@ export class GitPublications {
 
   publish(workspace: Workspace, id: string, target: GitPublishSettings, message: string | undefined,
           push: boolean, appliedJob: () => AppliedJob, callerSignal?: AbortSignal) {
-    if (push && !target.allowPush) throw new CodexProError("Push is disabled for this project's Git target.", "git_push_disabled");
+    if (push && !target.allowPush) throw new WorkspaceError("Push is disabled for this project's Git target.", "git_push_disabled");
     if (this.shutdown.signal.aborted) throw unavailable();
     const signal = callerSignal ? AbortSignal.any([callerSignal, this.shutdown.signal]) : this.shutdown.signal;
     const filename = this.filename(workspace, id);
@@ -91,10 +91,10 @@ export class GitPublications {
       const targetHash = sha256(JSON.stringify([workspace.id, target.remote, target.url, target.baseBranch]));
       let receipt = this.read(workspace, id);
       if (receipt && receipt.target_sha256 !== targetHash) {
-        throw new CodexProError("The registered Git target differs from this job's publication target.", "git_target_changed");
+        throw new WorkspaceError("The registered Git target differs from this job's publication target.", "git_target_changed");
       }
       if (message && receipt && message !== receipt.message) {
-        throw new CodexProError("This job already has a Git publication with a different commit message.", "git_message_conflict");
+        throw new WorkspaceError("This job already has a Git publication with a different commit message.", "git_message_conflict");
       }
       if (receipt && !push && receipt.status !== "prepared") {
         return { ...publicReceipt(receipt), duplicate: true };
@@ -103,7 +103,7 @@ export class GitPublications {
       const job = receipt ?? appliedJob();
       const subject = message ?? receipt?.message ?? "Apply Codex task " + id;
       if (cleanGeminiJobOutput(this.config, subject, [[this.directory, "[git-state]"]]) !== subject) {
-        throw new CodexProError("Choose a Git commit message without private paths or secret values.", "invalid_git_message");
+        throw new WorkspaceError("Choose a Git commit message without private paths or secret values.", "invalid_git_message");
       }
       const timestamp = receipt?.timestamp ?? Math.floor(Date.now() / 1000);
       const files = job.changes.map(({ path, sha256, expected_sha256 }) => ({ path, sha256, expected_sha256 }));
@@ -111,7 +111,7 @@ export class GitPublications {
       for (const file of files) guard.resolve(workspace, file.path, { forWrite: true });
       const mark = (intent: GitCommitIntent, status: Receipt["status"]) => {
         if (receipt && (intent.commit_oid !== receipt.commit_oid || intent.base_oid !== receipt.base_oid || intent.branch !== receipt.branch)) {
-          throw new CodexProError("Git returned a different commit or branch than the saved publication.", "git_publication_conflict");
+          throw new WorkspaceError("Git returned a different commit or branch than the saved publication.", "git_publication_conflict");
         }
         if (receipt && states.indexOf(status) <= states.indexOf(receipt.status)) return;
         const next = receiptSchema.parse({
@@ -142,9 +142,9 @@ export class GitPublications {
       if (!receipt) throw unavailable();
       return { ...publicReceipt(receipt), duplicate: previouslyPushed };
     }).catch((error: unknown) => {
-      if (error instanceof CodexProError) throw error;
-      if (signal.aborted) throw new CodexProError("Git publication was interrupted. Retry the same job to check its receipt.", "git_publish_interrupted");
-      throw new CodexProError("Git publication could not verify local repository state. Check the project and retry the same job.", "git_repository_error");
+      if (error instanceof WorkspaceError) throw error;
+      if (signal.aborted) throw new WorkspaceError("Git publication was interrupted. Retry the same job to check its receipt.", "git_publish_interrupted");
+      throw new WorkspaceError("Git publication could not verify local repository state. Check the project and retry the same job.", "git_repository_error");
     });
     this.active.add(operation);
     void operation.then(() => this.active.delete(operation), () => this.active.delete(operation));

@@ -190,7 +190,10 @@ Future Worker는 두 가지 Visual QA 모드를 제공합니다.
 
 - `playwright`와 `sharp`는 `optionalDependencies`로 등록되어 있어 필요할 때 설치할 수 있으며, `sharp`가 없어도 WebP 헤더 검증과 해시 비교로 안전하게 동작합니다.
 
-### B. 스크립트 기반 레거시 Visual QA (`--visual-qa-config`)
+### B. 스크립트 기반 레거시 Visual QA (`--visual-qa-config`, **Deprecated**)
+
+> **Deprecated**: `--visual-qa-config`는 단일 워크스페이스 전용 레거시 모드이며 실행 시 경고 메시지를 출력합니다. 새 구성은 `--visual-qa-full`로 전환하세요. 전환 방법과 스키마는 [Visual QA 마이그레이션 가이드](docs/visual-qa-migration.md)를 참고하세요.
+
 단일 프로젝트에서 기존 [화면 검사 예제](examples/visual-qa/) 스크립트를 그대로 연결하려면 아래 순서대로 설정하세요.
 
 1. 저장소에서 `npm ci && npm run build` 후 `npm start -- visual-qa-init`을 실행해 `visual-qa.json`과 `rclone.conf` 경로를 생성합니다.
@@ -249,11 +252,12 @@ npm start -- enroll --origin https://worker.example.com --redirect-uri "PASTE_GE
 
 ## 고급 옵션 및 선택형 확장
 
-모든 고급 확장은 **기본 비활성화(Opt-in)**이며, 워크스페이스와 OAuth 상태 디렉터리 외부에 보관된 비공개 설정 파일이 필요합니다.
+모든 고급 확장은 **기본 비활성화(Opt-in)**이며, 워크스페이스와 OAuth 상태 디렉터리 외부에 보관된 비공개 설정 파일이 필요합니다. 각 JSON 스키마와 예시는 [확장 및 정책 설정 문서](docs/extensions.md)를 참고하세요.
 
 | CLI 플래그 | 설명 |
 | --- | --- |
 | `--workspace PATH` *(반복 가능)* | 하나의 세션에 여러 로컬 프로젝트를 동시에 등록 |
+| `--bash-policy PATH` | `--write` 환경에서 서버 재시작·OAuth 재등록 없이 `bashMode`(`off`/`safe`/`full`)를 원자적으로 핫 리로드 (`instance.json` 바인딩 미포함) |
 | `--checkpoint-dir PATH` | 보호된 파일 수정 이력 저장 및 `checkpoint_list` / `checkpoint_restore` 활성화 |
 | `--skills-config PATH` | 워크스페이스별 커스텀 스킬 카탈로그 게시 (기본 번들: `skills/visual-qa/`, `skills/gemini-frontend-design/`) |
 | `--diagnostics-log PATH` | 비밀정보가 제거된 JSONL 진단 로그 기록 (백엔드 Bearer 인증 `/healthz` 엔드포인트와 연동) |

@@ -4,7 +4,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import metadata from "../package.json" with { type: "json" };
 import { DEFAULT_ANALYSIS_LIMITS } from "./analysis/types.js";
-import { DEFAULT_BLOCKED_GLOBS, MAX_BASH_TIMEOUT_MS, type BashMode, type CheckpointConfig, type WorkspaceConfig } from "./config.js";
+import { DEFAULT_BLOCKED_GLOBS, FUTURE_WORKER_EXTRA_BLOCKED_GLOBS, MAX_BASH_TIMEOUT_MS, type BashMode, type CheckpointConfig, type WorkspaceConfig } from "./config.js";
 import { createWorkspaceCheckpoints } from "./extensions/checkpoint.js";
 import type { GeminiCodexDebate } from "./extensions/geminiCodexDebate.js";
 import type { GeminiCodexTasks } from "./extensions/geminiCodexTasks.js";
@@ -94,13 +94,11 @@ export function createFutureWorkerServer(options: ServerOptions): McpServer {
     workspaceCatalog: options.workspaceCatalog,
     blockedGlobs: sharedGeminiBlockedGlobs([
       ...DEFAULT_BLOCKED_GLOBS,
-      "**/.future-worker", "**/.future-worker/**", "**/.ssh", "**/.ssh/**",
-      "**/.npmrc", "**/.netrc", "**/.git-credentials", "**/id_ecdsa*", "**/.future-worker-write-*"
+      ...FUTURE_WORKER_EXTRA_BLOCKED_GLOBS
     ], contextDir),
     contextDir,
     exposeAbsolutePaths: false,
     geminiProfile: true,
-    geminiMode: options.write ? "full" : "standard",
     geminiFileTools: "batch",
     geminiWritableRoots: writableRoots,
     geminiBashFullRoots: bashFullRoots,

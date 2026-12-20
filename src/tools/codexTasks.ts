@@ -7,7 +7,7 @@ import { geminiJobStatusSchema } from "../extensions/geminiJobState.js";
 import { applyGeminiCandidateChanges } from "../extensions/geminiPatch.js";
 import { gitCommitMessage } from "../extensions/gitPublication.js";
 import { sha256 } from "../fsOps.js";
-import { CodexProError } from "../guard.js";
+import { WorkspaceError } from "../guard.js";
 import type { CheckpointJournal } from "./checkpoint.js";
 import {
   HANDOFF_WRITE_ANNOTATIONS, LOCAL_WRITE_ANNOTATIONS, READ_ONLY_ANNOTATIONS, WORKSPACE_ID_DESCRIPTION, textResult,
@@ -153,14 +153,14 @@ export function registerCodexTaskTools(
     assertWriteToolAllowed(config, "", workspace, checkpointStore);
     const job = tasks.get(workspace, args.job_id);
     if (job.status !== "succeeded" || !job.proposal_sha256 || !job.candidate_validation || !job.changes?.length) {
-      throw new CodexProError("Review a completed Codex task with a nonempty change set.", "artifact_missing");
+      throw new WorkspaceError("Review a completed Codex task with a nonempty change set.", "artifact_missing");
     }
     const dryRun = args.dry_run !== false;
-    if (job.publication?.status === "pending") throw new CodexProError(pendingPublication, "publication_pending");
+    if (job.publication?.status === "pending") throw new WorkspaceError(pendingPublication, "publication_pending");
     if (job.publication?.status === "applied") {
       if (dryRun) return codexTaskResult(job, tasks.waitLimit);
       if (!args.preview_sha256 || sha256(args.preview_sha256) !== job.publication.confirmation_sha256) {
-        throw new CodexProError("This proposal has already been applied. Use get_workspace_job to read its receipt.", "invalid_confirmation");
+        throw new WorkspaceError("This proposal has already been applied. Use get_workspace_job to read its receipt.", "invalid_confirmation");
       }
       const { confirmation_sha256: _confirmation, ...receipt } = job.publication;
       return textResult([`Codex task already applied: ${receipt.applied_files} file(s). Job ID: ${job.job_id}`,
@@ -170,14 +170,14 @@ export function registerCodexTaskTools(
       });
     }
     const blocked = job.candidate_validation.status === "failed";
-    if (!dryRun && blocked) throw new CodexProError("Independent candidate validation failed. Request a revision before applying.", "verification_failed");
+    if (!dryRun && blocked) throw new WorkspaceError("Independent candidate validation failed. Request a revision before applying.", "verification_failed");
     const fingerprint = sha256(JSON.stringify([workspace.id, job.job_id, job.proposal_sha256]));
     let issued = previews.get(tasks);
     if (!issued) previews.set(tasks, issued = new Map());
     if (!dryRun) {
       const receipt = issued.get(fingerprint);
       if (!receipt || receipt.expires <= Date.now() || args.preview_sha256 !== receipt.token) {
-        throw new CodexProError("Preview the full candidate and provide its current preview_sha256.", "invalid_confirmation");
+        throw new WorkspaceError("Preview the full candidate and provide its current preview_sha256.", "invalid_confirmation");
       }
       issued.delete(fingerprint);
     }
@@ -186,7 +186,7 @@ export function registerCodexTaskTools(
     let result: Awaited<ReturnType<typeof applyGeminiCandidateChanges>>;
     try {
       result = await applyGeminiCandidateChanges(config, guard, workspace, job.changes, dryRun, checkpointStore, () => {
-        if (!confirmation) throw new CodexProError("Missing publication confirmation.", "invalid_confirmation");
+        if (!confirmation) throw new WorkspaceError("Missing publication confirmation.", "invalid_confirmation");
         tasks.markPublication(workspace, job.job_id, { status: "pending", confirmation_sha256: confirmation });
         started = true;
       });
@@ -198,7 +198,7 @@ export function registerCodexTaskTools(
         });
       }
     } catch (error) {
-      if (started) throw new CodexProError(pendingPublication, "publication_pending");
+      if (started) throw new WorkspaceError(pendingPublication, "publication_pending");
       throw error;
     }
     let token: string | undefined;

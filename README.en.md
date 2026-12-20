@@ -158,7 +158,10 @@ to fit the target repo's structure, verify with npm test, and summarize all chan
 ### Full Visual QA Engine (`--visual-qa-full`)
 Pass `--write --visual-qa-full` to enable the disk-backed Visual QA engine (`builtin-web` Playwright and `command` adapters, WebP normalization, pixel `diffRatio`, console/page/overflow `runtimeAudit`, Drive retention, and `list_workspace_jobs` / `get_workspace_job` / `cancel_workspace_job`). `playwright` and `sharp` are optional dependencies; without `sharp`, captures fall back gracefully to zero-dep WebP validation and hash diffing.
 
-### Script-Based Legacy Visual QA (`--visual-qa-config`)
+### Script-Based Legacy Visual QA (`--visual-qa-config`, **Deprecated**)
+
+> **Deprecated**: `--visual-qa-config` supports a single workspace only and logs a deprecation warning on startup. Migrate to `--visual-qa-full` using the [Visual QA Migration Guide](docs/visual-qa-migration.md).
+
 For single-workspace script capture using the [visual QA example](examples/visual-qa/):
 
 1. Run `npm ci && npm run build`, then `npm start -- visual-qa-init` to create a private config directory.
@@ -194,10 +197,11 @@ npm start -- enroll --origin https://worker.example.com --redirect-uri "PASTE_GE
 
 ### Opt-in Power-User Extensions (Disabled by Default)
 
-All extensions require private operator-owned JSON configs stored outside workspaces and OAuth state:
+All extensions require private operator-owned JSON configs stored outside workspaces and OAuth state. See [docs/extensions.md](docs/extensions.md) for exact schemas and examples.
 
 | CLI Flag | Capability |
 | --- | --- |
+| `--bash-policy PATH` | Zero-downtime `bashMode` (`off`/`safe`/`full`) hot reload for `--write` servers without restarting or re-enrolling OAuth (not pinned in `instance.json`) |
 | `--checkpoint-dir PATH` | Rollback journal (`checkpoint_list`, `checkpoint_restore`); auto-isolated per workspace |
 | `--skills-config PATH` | Published workspace skill catalog (bundled: `skills/visual-qa/`, `skills/gemini-frontend-design/`) |
 | `--diagnostics-log PATH` | Secret-redacted JSONL diagnostics alongside Bearer-authenticated `/healthz` |

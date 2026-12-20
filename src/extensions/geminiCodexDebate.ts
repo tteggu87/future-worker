@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
-import type { CodexProConfig } from "../config.js";
-import { CodexProError, type Workspace } from "../guard.js";
+import type { WorkspaceConfig } from "../config.js";
+import { WorkspaceError, type Workspace } from "../guard.js";
 import { MAX_DEBATE_IMAGES, validateDebateImagePaths } from "./geminiDebateImages.js";
 import { canonicalDebateOperatorPath, createDebateRunner, debateInputCoverageSchema, debateReasoningEffort, type DebateLineRange } from "./geminiDebateRunner.js";
 import {
@@ -70,18 +70,18 @@ const debateOutputSchema = z.strictObject({
 });
 type DebateOutput = z.infer<typeof debateOutputSchema>;
 
-const unavailable = () => new CodexProError("The Gemini Codex debate runner is unavailable.");
+const unavailable = () => new WorkspaceError("The Gemini Codex debate runner is unavailable.");
 
 function chooseValue<Value extends string>(explicit: Value | undefined, fallback: Value | undefined,
                                           allowed: readonly Value[] | undefined, label: string): Value | undefined {
   if (explicit === undefined) return fallback;
   if (allowed ? !allowed.includes(explicit) : explicit !== fallback) {
-    throw new CodexProError(`This ${label} is not allowed for the Gemini Codex debate.`);
+    throw new WorkspaceError(`This ${label} is not allowed for the Gemini Codex debate.`);
   }
   return explicit;
 }
 
-export function parseGeminiDebateSettings(config: Pick<CodexProConfig, "allowedRoots">, value: unknown): Settings {
+export function parseGeminiDebateSettings(config: Pick<WorkspaceConfig, "allowedRoots">, value: unknown): Settings {
   const settings = settingsSchema.parse(value);
   if (settings.modelCatalogFile) canonicalDebateOperatorPath(config, settings.modelCatalogFile);
   if (new Set(settings.allowedWorkspaces).size !== settings.allowedWorkspaces.length ||
@@ -91,7 +91,7 @@ export function parseGeminiDebateSettings(config: Pick<CodexProConfig, "allowedR
       (settings.defaultReasoningEffort && settings.allowedReasoningEfforts &&
         !settings.allowedReasoningEfforts.includes(settings.defaultReasoningEffort)) ||
       (settings.timeouts && settings.timeouts.defaultMs > settings.timeouts.maxMs)) {
-    throw new CodexProError("Invalid Gemini Codex debate settings.");
+    throw new WorkspaceError("Invalid Gemini Codex debate settings.");
   }
   return settings;
 }
@@ -102,7 +102,7 @@ function debateSnapshotSelection(selectors: string[]): { paths: string[]; lineRa
   }
   const plain = new Set<string>();
   const lineRanges: DebateLineRange[] = [];
-  const invalid = () => new CodexProError("Use distinct snapshot paths or file:start-end with non-overlapping 1-based line ranges.");
+  const invalid = () => new WorkspaceError("Use distinct snapshot paths or file:start-end with non-overlapping 1-based line ranges.");
   for (const selector of selectors) {
     const match = /^(.+):([1-9]\d{0,6})-([1-9]\d{0,6})$/.exec(selector);
     if (!match) {
@@ -132,7 +132,7 @@ export class GeminiCodexDebate {
   private readonly runner?: DebateRunner;
   private readonly queue: GeminiJobQueue<DebateRequest, DebateOutput>;
 
-  constructor(config: CodexProConfig, options: {
+  constructor(config: WorkspaceConfig, options: {
     settingsPath: string;
     recordError?: GeminiJobErrorReporter;
   }) {
@@ -160,7 +160,7 @@ export class GeminiCodexDebate {
         recordError: options.recordError,
         ready: () => this.ready(),
         validateNew: (request) => {
-          if (request.imagePaths?.length && !config.imageViewer) throw new CodexProError("Image inputs require Gemini image access.");
+          if (request.imagePaths?.length && !config.imageViewer) throw new WorkspaceError("Image inputs require Gemini image access.");
         },
         selection: (_request, paths) => ({ paths: paths! }),
         run: (request, jobDir, signal, workspace, snapshot) => {
@@ -198,20 +198,20 @@ export class GeminiCodexDebate {
 
   submit(workspace: Workspace, input: DebateInput) {
     const args = codexDebateInputSchema.parse(input);
-    if (args.workspace_id !== workspace.id) throw new CodexProError("The debate workspace ID does not match the selected workspace.");
+    if (args.workspace_id !== workspace.id) throw new WorkspaceError("The debate workspace ID does not match the selected workspace.");
     if (args.round === 2 && !args.prior_codex_summary) {
-      throw new CodexProError("prior_codex_summary is required for debate round 2.");
+      throw new WorkspaceError("prior_codex_summary is required for debate round 2.");
     }
     const { defaultModel, allowedModels, defaultReasoningEffort, allowedReasoningEfforts } = this.settings;
     const model = chooseValue(args.model, defaultModel ?? allowedModels?.[0], allowedModels, "model");
     const effort = chooseValue(args.reasoning_effort, defaultReasoningEffort ?? undefined, allowedReasoningEfforts, "reasoning effort");
     const timeoutMs = args.timeout_ms ?? this.settings.timeouts?.defaultMs ?? DEFAULT_TIMEOUT_MS;
-    if (timeoutMs > this.maxTimeoutMs) throw new CodexProError(`Debate timeout must not exceed ${this.maxTimeoutMs} milliseconds.`);
+    if (timeoutMs > this.maxTimeoutMs) throw new WorkspaceError(`Debate timeout must not exceed ${this.maxTimeoutMs} milliseconds.`);
     if (!args.snapshot_paths?.length && !args.image_paths) {
-      throw new CodexProError("Provide snapshot_paths or image_paths for the Codex debate.");
+      throw new WorkspaceError("Provide snapshot_paths or image_paths for the Codex debate.");
     }
     if (args.include_git_diff && !args.snapshot_paths?.length) {
-      throw new CodexProError("include_git_diff requires at least one snapshot path.");
+      throw new WorkspaceError("include_git_diff requires at least one snapshot path.");
     }
     if (args.image_paths) validateDebateImagePaths(args.image_paths);
     const { paths, lineRanges } = args.snapshot_paths?.length

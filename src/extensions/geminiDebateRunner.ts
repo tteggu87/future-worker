@@ -6,8 +6,8 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { terminateProcessTree } from "../bashOps.js";
-import type { CodexProConfig } from "../config.js";
-import { CodexProError, isSubpath, type Workspace } from "../guard.js";
+import type { WorkspaceConfig } from "../config.js";
+import { WorkspaceError, isSubpath, type Workspace } from "../guard.js";
 import { MAX_DEBATE_IMAGE_BYTES, MAX_DEBATE_IMAGES, stageDebateImages } from "./geminiDebateImages.js";
 import { cleanGeminiJobOutput, readGeminiPrivateFile } from "./geminiJobQueue.js";
 import { MAX_GEMINI_SNAPSHOT_FILE_BYTES } from "./geminiSnapshot.js";
@@ -130,18 +130,18 @@ function assertTrustedParent(stat: Stats): void {
   if (typeof process.getuid !== "function") return;
   if (!stat.isDirectory() || (stat.uid !== 0 && stat.uid !== process.getuid()) ||
       ((stat.mode & 0o022) !== 0 && (stat.uid !== 0 || (stat.mode & 0o1000) === 0))) {
-    throw new CodexProError("Codex debate operator path has an untrusted parent directory.");
+    throw new WorkspaceError("Codex debate operator path has an untrusted parent directory.");
   }
 }
 
-export function canonicalDebateOperatorPath(config: Pick<CodexProConfig, "allowedRoots">, value: string): string {
+export function canonicalDebateOperatorPath(config: Pick<WorkspaceConfig, "allowedRoots">, value: string): string {
   if (!path.isAbsolute(value) || path.resolve(value) !== value ||
       config.allowedRoots.some((root) => isSubpath(value, root) || isSubpath(root, value))) {
-    throw new CodexProError("Codex debate requires private operator paths outside registered workspaces.");
+    throw new WorkspaceError("Codex debate requires private operator paths outside registered workspaces.");
   }
   try {
     if (fs.realpathSync.native(value) !== value) {
-      throw new CodexProError("Codex debate requires canonical private operator paths.");
+      throw new WorkspaceError("Codex debate requires canonical private operator paths.");
     }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
@@ -160,7 +160,7 @@ function binaryStamp(stat: Stats): string {
   const posix = typeof process.getuid === "function";
   if (!stat.isFile() || stat.nlink !== 1 ||
       (posix && ((stat.uid !== 0 && stat.uid !== process.getuid!()) || (stat.mode & 0o6022) !== 0 || (stat.mode & 0o100) === 0))) {
-    throw new CodexProError("Codex debate requires a trusted ordinary executable.");
+    throw new WorkspaceError("Codex debate requires a trusted ordinary executable.");
   }
   return [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(":");
 }
@@ -168,13 +168,13 @@ function binaryStamp(stat: Stats): string {
 function catalogStamp(stat: Stats): string {
   const posix = typeof process.getuid === "function";
   if (!stat.isFile() || stat.nlink !== 1 || (posix && (stat.uid !== process.getuid!() || (stat.mode & 0o7777) !== 0o600))) {
-    throw new CodexProError("Codex debate requires an owner-only 0600 model catalog.");
+    throw new WorkspaceError("Codex debate requires an owner-only 0600 model catalog.");
   }
   return [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(":");
 }
 
 function pinModelCatalog(filename: string) {
-  const invalid = () => new CodexProError("Codex debate requires a valid pinned model catalog.");
+  const invalid = () => new WorkspaceError("Codex debate requires a valid pinned model catalog.");
   const stamp = catalogStamp(fs.lstatSync(filename));
   const contents = readGeminiPrivateFile(filename, 4 * 1024 * 1024, invalid, 0o600);
   let catalog: unknown;
@@ -189,21 +189,21 @@ async function verifyCodexHome(home: string): Promise<void> {
   const posix = typeof uid === "number";
   const stat = await fsp.lstat(home);
   if (!stat.isDirectory() || (posix && (stat.uid !== uid || (stat.mode & 0o777) !== 0o700)) || (await fsp.realpath(home)) !== home) {
-    throw new CodexProError("Codex debate requires a dedicated 0700 Codex home.");
+    throw new WorkspaceError("Codex debate requires a dedicated 0700 Codex home.");
   }
   const entries = await fsp.readdir(home);
   if (entries.some((name) => name !== "skills" && AMBIENT_CONFIG.test(name))) {
-    throw new CodexProError("Codex debate requires a dedicated 0700 Codex home without user configuration, skills, or instructions.");
+    throw new WorkspaceError("Codex debate requires a dedicated 0700 Codex home without user configuration, skills, or instructions.");
   }
   const auth = await fsp.lstat(path.join(home, "auth.json"));
   if (!auth.isFile() || auth.nlink !== 1 || (posix && (auth.uid !== uid || (auth.mode & 0o777) !== 0o600))) {
-    throw new CodexProError("Codex debate requires a private 0600 auth.json in the dedicated Codex home.");
+    throw new WorkspaceError("Codex debate requires a private 0600 auth.json in the dedicated Codex home.");
   }
   if (entries.includes("skills")) await verifyBundledSkills(path.join(home, "skills"), uid);
 }
 
 async function verifyBundledSkills(skills: string, uid: number | undefined): Promise<void> {
-  const invalid = () => new CodexProError("The dedicated Codex home may contain only bundled .system skills.");
+  const invalid = () => new WorkspaceError("The dedicated Codex home may contain only bundled .system skills.");
   const posix = typeof uid === "number";
   const root = await fsp.lstat(skills);
   if (!root.isDirectory() || (posix && (root.uid !== uid || (root.mode & 0o022) !== 0))) throw invalid();
@@ -228,7 +228,7 @@ export function debateCodexArgs(cwd: string, messageFile: string, options: {
   model?: string; reasoningEffort?: string; modelCatalogFile?: string; stagedImagePaths?: readonly string[];
 }): string[] {
   if ((options.model && !MODEL_NAME.test(options.model)) || (options.reasoningEffort !== undefined && !debateReasoningEffort.safeParse(options.reasoningEffort).success)) {
-    throw new CodexProError("Invalid Codex debate model or reasoning effort.");
+    throw new WorkspaceError("Invalid Codex debate model or reasoning effort.");
   }
   return [
     "exec", "--ephemeral", "--ignore-user-config", "--strict-config", "--skip-git-repo-check",
@@ -265,7 +265,7 @@ async function readPrivateText(filename: string, cap: number): Promise<{ text: s
   try {
     const stat = await handle.stat();
     if (!stat.isFile() || (typeof process.getuid === "function" && stat.uid !== process.getuid()) || stat.nlink !== 1) {
-      throw new CodexProError("Codex debate received an unsafe temporary file.");
+      throw new WorkspaceError("Codex debate received an unsafe temporary file.");
     }
     const truncated = stat.size > cap;
     const bytes = Buffer.alloc(Math.min(cap, stat.size));
@@ -275,7 +275,7 @@ async function readPrivateText(filename: string, cap: number): Promise<{ text: s
       if (bytesRead === 0) break;
       offset += bytesRead;
     }
-    if (offset !== bytes.length) throw new CodexProError("Codex debate received an incomplete temporary file.");
+    if (offset !== bytes.length) throw new WorkspaceError("Codex debate received an incomplete temporary file.");
     const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes, { stream: truncated });
     return { text, size: stat.size, truncated };
   } finally {
@@ -313,7 +313,7 @@ function boundedDiffSection(section: DebateGitDiffSection, clean: (text: string)
   return { text: included.join("\n"), truncated: section.truncated || included.length < lines.length };
 }
 
-async function preparePrompt(config: CodexProConfig, run: DebateRun, clean: (text: string) => string, deadlineAt: number): Promise<{
+async function preparePrompt(config: WorkspaceConfig, run: DebateRun, clean: (text: string) => string, deadlineAt: number): Promise<{
   prompt: string;
   coverage: DebateInputCoverage;
 }> {
@@ -402,7 +402,7 @@ async function preparePrompt(config: CodexProConfig, run: DebateRun, clean: (tex
     }
 
     const { text, size, truncated } = await readPrivateText(filename, MAX_GEMINI_SNAPSHOT_FILE_BYTES);
-    if (truncated) throw new CodexProError("A ranged snapshot file exceeded its source limit.");
+    if (truncated) throw new WorkspaceError("A ranged snapshot file exceeded its source limit.");
     const sanitized = clean(text);
     let remaining = MAX_SOURCE_FILE_BYTES;
     for (const { startLine, endLine } of requests) {
@@ -458,7 +458,7 @@ async function preparePrompt(config: CodexProConfig, run: DebateRun, clean: (tex
   const filesToAdd: Array<{ relative: string; filename: string; excluded: boolean }> = [];
   await visit(run.workspaceDir, filesToAdd);
   if (unmatchedRanges.size) {
-    throw new CodexProError("Each line range must select an approved snapshot file.");
+    throw new WorkspaceError("Each line range must select an approved snapshot file.");
   }
   if (diffPending) {
     const captured = await geminiDebateGitDiff(config, run.workspace, {
@@ -544,7 +544,7 @@ async function verifyImageInputs(binary: string, home: string, cwd: string, path
     signal.throwIfAborted();
     if (performance.now() >= deadline) throw new CodexErrorTimeout();
   }
-  throw new CodexProError("Codex could not prepare every image. Check the image files and the pinned CLI's debug prompt-input support.");
+  throw new WorkspaceError("Codex could not prepare every image. Check the image files and the pinned CLI's debug prompt-input support.");
 }
 
 type CodexEvent = { type?: string; item?: { type?: string; text?: string } };
@@ -559,7 +559,7 @@ function readEvent(line: string): CodexEvent {
 }
 
 export function createDebateRunner(
-  config: CodexProConfig, options: { binary: string; codexHome?: string; modelCatalogFile?: string; maxOutputBytes: number }
+  config: WorkspaceConfig, options: { binary: string; codexHome?: string; modelCatalogFile?: string; maxOutputBytes: number }
 ) {
   const binary = canonicalDebateOperatorPath(config, options.binary);
   const codexHome = canonicalDebateOperatorPath(config, options.codexHome ?? path.join(os.homedir(), ".future-worker", "codex-debate-home"));
@@ -614,7 +614,7 @@ export function createDebateRunner(
     const clean = (text: string) => cleanGeminiJobOutput(config, text, privatePaths);
     let coverage: DebateInputCoverage | undefined;
     try {
-      if (!await refreshReady()) throw new CodexProError("The trusted Codex debate runner or its dedicated authentication is unavailable.");
+      if (!await refreshReady()) throw new WorkspaceError("The trusted Codex debate runner or its dedicated authentication is unavailable.");
       const cwd = path.join(input.jobDir, "review");
       const home = path.join(input.jobDir, "home");
       const messageFile = path.join(input.jobDir, "last-message.md");
@@ -622,13 +622,13 @@ export function createDebateRunner(
       await fsp.mkdir(home, { mode: 0o700 });
       let modelCatalogFile: string | undefined;
       if (catalog) {
-        if (input.model && !catalog.models.has(input.model)) throw new CodexProError("The requested debate model is absent from the pinned catalog.");
+        if (input.model && !catalog.models.has(input.model)) throw new WorkspaceError("The requested debate model is absent from the pinned catalog.");
         modelCatalogFile = path.join(input.jobDir, "model-catalog.json");
         await fsp.writeFile(modelCatalogFile, catalog.contents, { flag: "wx", mode: 0o600 });
       }
       const { prompt, coverage: prepared } = await preparePrompt(config, input, clean, deadlineAt);
       coverage = prepared;
-      if (!prompt) throw new CodexProError("No approved source text was available in the snapshot.");
+      if (!prompt) throw new WorkspaceError("No approved source text was available in the snapshot.");
       const checkBudget = () => {
         input.signal.throwIfAborted();
         if (performance.now() >= deadlineAt) throw new CodexErrorTimeout();
@@ -644,7 +644,7 @@ export function createDebateRunner(
         coverage.images = images.map(image => image.coverage);
       }
       input.signal.throwIfAborted();
-      if (!await refreshReady()) throw new CodexProError("The trusted Codex debate runner changed before launch.");
+      if (!await refreshReady()) throw new WorkspaceError("The trusted Codex debate runner changed before launch.");
       input.signal.throwIfAborted();
       const remaining = deadlineAt - performance.now();
       if (remaining <= 0) throw new CodexErrorTimeout();
@@ -721,7 +721,7 @@ export function createDebateRunner(
         throw error;
       });
       const delivered = last?.text.trim() || result.finalEvent?.trim();
-      if (!delivered) throw new CodexProError("Codex debate finished without a final review message.");
+      if (!delivered) throw new WorkspaceError("Codex debate finished without a final review message.");
       const response = boundedUtf8(clean(delivered) + (last?.truncated ? "\n[truncated]" : ""), options.maxOutputBytes);
       return { status: "succeeded", exit_code: 0, response, elapsed_ms: elapsed(), input_coverage: coverage };
     } catch (error) {
@@ -731,7 +731,7 @@ export function createDebateRunner(
       };
       return {
         status: "failed", exit_code: null, elapsed_ms: elapsed(), input_coverage: coverage,
-        message: error instanceof CodexProError ? error.message : "Could not prepare the read-only Codex debate."
+        message: error instanceof WorkspaceError ? error.message : "Could not prepare the read-only Codex debate."
       };
     }
   }

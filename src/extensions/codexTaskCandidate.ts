@@ -3,8 +3,8 @@ import { constants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
-import type { CodexProConfig } from "../config.js";
-import { CodexProError, isSubpath, PathGuard, type Workspace } from "../guard.js";
+import type { WorkspaceConfig } from "../config.js";
+import { WorkspaceError, isSubpath, PathGuard, type Workspace } from "../guard.js";
 import { cleanGeminiJobOutput, validGeminiSnapshotTarget } from "./geminiJobQueue.js";
 import { MAX_GEMINI_PATCH_PATHS } from "./geminiPatch.js";
 import {
@@ -25,15 +25,15 @@ export interface CandidateBaseline {
 
 const MAX_PROPOSAL_BYTES = 112 * 1024;
 const sha256 = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
-const unsupported = () => new CodexProError(
+const unsupported = () => new WorkspaceError(
   "The candidate includes an unsupported, private, oversized or unstable change. Return a complete proposal limited to regular text files."
 );
-const conflict = () => new CodexProError(
+const conflict = () => new WorkspaceError(
   "The previous proposal's baseline no longer matches this snapshot. Review the current workspace and submit a new task."
 );
 
 async function scanCandidate(
-  candidate: string, config: CodexProConfig, signal: AbortSignal,
+  candidate: string, config: WorkspaceConfig, signal: AbortSignal,
   visit?: (relative: string, bytes: Buffer, image: FileImage) => Promise<void>
 ): Promise<CandidateBaseline> {
   const image: CandidateBaseline = { files: new Map(), directories: new Map() };
@@ -76,7 +76,7 @@ async function scanCandidate(
   return image;
 }
 
-export async function snapshotCandidateBaseline(candidate: string, config: CodexProConfig, signal: AbortSignal) {
+export async function snapshotCandidateBaseline(candidate: string, config: WorkspaceConfig, signal: AbortSignal) {
   return scanCandidate(candidate, config, signal);
 }
 
@@ -96,7 +96,7 @@ async function assertAbsent(root: string, relative: string): Promise<void> {
 }
 
 export async function collectCodexTaskChanges(
-  candidate: string, config: CodexProConfig, workspace: Workspace, baseline: CandidateBaseline,
+  candidate: string, config: WorkspaceConfig, workspace: Workspace, baseline: CandidateBaseline,
   paths: readonly string[], signal: AbortSignal
 ): Promise<CodexTaskChange[]> {
   const guard = new PathGuard(config);

@@ -41,9 +41,6 @@ export class WorkspaceError extends Error {
   }
 }
 
-export const CodexProError = WorkspaceError;
-export type CodexProError = WorkspaceError;
-
 export function isSubpath(child: string, parent: string): boolean {
   const relative = path.relative(parent, child);
   return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));

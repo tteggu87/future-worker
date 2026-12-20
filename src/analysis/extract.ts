@@ -1,6 +1,6 @@
 import fsp from "node:fs/promises";
 import path from "node:path";
-import type { CodexProConfig } from "../config.js";
+import type { WorkspaceConfig } from "../config.js";
 import type { PathGuard, Workspace } from "../guard.js";
 import { pythonImportResolver } from "./pythonImports.js";
 import { DEFAULT_ANALYSIS_LIMITS, type AnalysisConfidence, type AnalysisLanguage, type AnalysisSymbol, type AnalysisSymbolKind, type InventoryFile } from "./types.js";
@@ -103,7 +103,7 @@ function resolveInternalImport(fromPath: string, specifier: string, files: Set<s
 }
 
 export async function extractWorkspaceFiles(
-  config: CodexProConfig,
+  config: WorkspaceConfig,
   guard: PathGuard,
   workspace: Workspace,
   inventoryFiles: InventoryFile[]

@@ -3,8 +3,8 @@ import { constants } from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { CodexProConfig } from "../config.js";
-import { CodexProError, displayPath, isSubpath, type PathGuard, type Workspace } from "../guard.js";
+import type { WorkspaceConfig } from "../config.js";
+import { WorkspaceError, displayPath, isSubpath, type PathGuard, type Workspace } from "../guard.js";
 import {
   captureGitOutput, collectReviewUntracked, formatGitReviewStatus, formatReviewDiff,
   gitReviewDiffBudget, maxUntrackedCaptureBytes, type UntrackedMode
@@ -58,8 +58,8 @@ interface Change {
   from?: string;
 }
 
-class UnsupportedGeminiGit extends CodexProError {}
-class GeminiGitBusy extends CodexProError {}
+class UnsupportedGeminiGit extends WorkspaceError {}
+class GeminiGitBusy extends WorkspaceError {}
 
 function localGitError(): never {
   throw new UnsupportedGeminiGit("Git review requires a regular repository rooted in the selected workspace.");
@@ -67,7 +67,7 @@ function localGitError(): never {
 
 function remainingTime(deadline: number): number {
   const remaining = Math.ceil(deadline - performance.now());
-  if (remaining <= 0) throw new CodexProError("Git review timed out.");
+  if (remaining <= 0) throw new WorkspaceError("Git review timed out.");
   return remaining;
 }
 
@@ -189,7 +189,7 @@ function gitRecords(output: Buffer): string[] {
   } catch {
     // Reject ambiguous paths.
   }
-  throw new CodexProError("Git emitted an unsupported record in this workspace.");
+  throw new WorkspaceError("Git emitted an unsupported record in this workspace.");
 }
 
 function withinScope(file: string, scope?: string): boolean {
@@ -223,13 +223,13 @@ async function selectedChanges(
   for (let index = 0; index < records.length; index++) {
     remainingTime(deadline);
     const match = /^([ MADTRC?!U]{2}) (.+)$/s.exec(records[index]);
-    if (!match) throw new CodexProError("Git emitted an unsupported change record.");
+    if (!match) throw new WorkspaceError("Git emitted an unsupported change record.");
     const [, code, file] = match;
     const untrackedDir = code === "??" && file.endsWith("/");
     const checkedPath = untrackedDir ? file.slice(0, -1) : file;
     const moved = /[RC]/.test(code);
     const from = moved ? records[++index] : undefined;
-    if (moved && !from) throw new CodexProError("Git emitted an incomplete rename record.");
+    if (moved && !from) throw new WorkspaceError("Git emitted an incomplete rename record.");
     if (options.staged && (code[0] === " " || code[0] === "?")) continue;
     if (!withinScope(checkedPath, options.path) && !(from && withinScope(from, options.path)) &&
         !(untrackedDir && options.path?.startsWith(file))) continue;
@@ -245,7 +245,7 @@ function diffStats(output: Buffer, allowedPaths: Set<string>): { additions: numb
   for (const record of gitRecords(output)) {
     const match = /^(\d+|-)\t(\d+|-)\t(.+)$/s.exec(record);
     if (!match || !allowedPaths.has(match[3])) {
-      throw new CodexProError("Git diff does not match its approved workspace paths.");
+      throw new WorkspaceError("Git diff does not match its approved workspace paths.");
     }
     additions += Number(match[1]) || 0;
     deletions += Number(match[2]) || 0;
@@ -254,7 +254,7 @@ function diffStats(output: Buffer, allowedPaths: Set<string>): { additions: numb
 }
 
 export async function geminiGitChanges(
-  config: CodexProConfig, guard: PathGuard, workspace: Workspace, options: GeminiGitOptions = {}
+  config: WorkspaceConfig, guard: PathGuard, workspace: Workspace, options: GeminiGitOptions = {}
 ) {
   return withIsolatedGit(config, workspace, {}, async (git) => {
     const changes = await reviewWorkspace(config, guard, workspace, options, git);
@@ -272,7 +272,7 @@ interface IsolatedGit {
 }
 
 async function withIsolatedGit<T>(
-  config: CodexProConfig, workspace: Workspace,
+  config: WorkspaceConfig, workspace: Workspace,
   options: { workTree?: string; historyOnly?: boolean; deadline?: number; signal?: AbortSignal },
   read: (git: IsolatedGit) => Promise<T>
 ): Promise<T> {
@@ -311,7 +311,7 @@ async function withIsolatedGit<T>(
         cwd, env, encoding: "buffer", maxBuffer, timeout: remainingTime(deadline),
         signal: options.signal, killSignal: "SIGKILL"
       }, (error, stdout) => {
-        if (error) reject(new CodexProError("Git review failed or exceeded its time or output limit."));
+        if (error) reject(new WorkspaceError("Git review failed or exceeded its time or output limit."));
         else resolve(stdout);
       });
       if (input !== undefined) {
@@ -326,7 +326,7 @@ async function withIsolatedGit<T>(
       const currentIndex = options.historyOnly ? undefined : await metadataFile(path.join(source, "index"), true);
       const sameIndex = index ? currentIndex && index.equals(currentIndex) : !currentIndex;
       if (head.head !== currentHead.head || head.objectId !== currentHead.objectId || !sameIndex) {
-        throw new CodexProError("Git history or the index changed during snapshot review. Submit a new debate.");
+        throw new WorkspaceError("Git history or the index changed during snapshot review. Submit a new debate.");
       }
     };
     return await read({ head, deadline, run, capture, verifyMetadata });
@@ -359,7 +359,7 @@ function unavailableGitLog(error: unknown): GeminiLog {
   };
 }
 
-async function readGitLog(config: CodexProConfig, { head, run }: IsolatedGit, limit: number): Promise<GeminiLog> {
+async function readGitLog(config: WorkspaceConfig, { head, run }: IsolatedGit, limit: number): Promise<GeminiLog> {
   const count = Number.isInteger(limit) ? Math.max(1, Math.min(10, limit)) : 5;
   try {
     if (!head.objectId) return { available: true, commits: [] };
@@ -369,13 +369,13 @@ async function readGitLog(config: CodexProConfig, { head, run }: IsolatedGit, li
     ], maxGitLogCaptureBytes);
     const records = gitRecords(data);
     if (records.length > count * 3 || records.length % 3 !== 0) {
-      throw new CodexProError("Git returned an unsupported commit history.");
+      throw new WorkspaceError("Git returned an unsupported commit history.");
     }
     const paths = pathRedactions(config);
     const result: GeminiCommit[] = [];
     for (let index = 0; index < records.length; index += 3) {
       const [hash, date, rawSubject] = records.slice(index, index + 3);
-      if (!gitObjectId.test(hash) || !logDate.test(date)) throw new CodexProError("Git returned an invalid commit.");
+      if (!gitObjectId.test(hash) || !logDate.test(date)) throw new WorkspaceError("Git returned an invalid commit.");
       const text = redactSensitiveText(rawSubject.replace(/[\x00-\x1f\x7f-\x9f]/g, " "));
       const subject = [...redactPathsInText(text, paths)].slice(0, maxGitLogSubjectLength).join("");
       result.push({ hash, date, subject });
@@ -386,7 +386,7 @@ async function readGitLog(config: CodexProConfig, { head, run }: IsolatedGit, li
   }
 }
 
-export async function geminiGitLog(config: CodexProConfig, workspace: Workspace, limit = 5): Promise<GeminiLog> {
+export async function geminiGitLog(config: WorkspaceConfig, workspace: Workspace, limit = 5): Promise<GeminiLog> {
   try {
     return await withIsolatedGit(config, workspace, { historyOnly: true }, git => readGitLog(config, git, limit));
   } catch (error) {
@@ -438,12 +438,12 @@ async function approveDebateDiffPaths(
 ): Promise<string[]> {
   const raw = await git.run([...diffArgs, "--raw", "--no-abbrev", "-z", "--", ...files], maxStatusCaptureBytes);
   const records = gitRecords(raw);
-  if (records.length % 2 !== 0) throw new CodexProError("Git returned an incomplete tracked diff.");
+  if (records.length % 2 !== 0) throw new WorkspaceError("Git returned an incomplete tracked diff.");
   const selected = new Set(files);
   const changes = new Map<string, string | undefined>();
   for (let index = 0; index < records.length; index += 2) {
     const file = records[index + 1];
-    if (!selected.has(file)) throw new CodexProError("Git returned a diff outside the selected paths.");
+    if (!selected.has(file)) throw new WorkspaceError("Git returned a diff outside the selected paths.");
     changes.set(file, changes.has(file) ? undefined : records[index]);
   }
   const approved: string[] = [];
@@ -485,7 +485,7 @@ function filterDebateDiff(output: Awaited<ReturnType<typeof captureGitOutput>>, 
 }
 
 export async function geminiDebateGitDiff(
-  config: CodexProConfig, workspace: Workspace,
+  config: WorkspaceConfig, workspace: Workspace,
   snapshot: { root: string; paths: ReadonlySet<string>; verifySource(): Promise<void> },
   options: { deadline: number; signal: AbortSignal; maxSectionBytes: number }
 ): Promise<DebateGitDiff | undefined> {
@@ -503,7 +503,7 @@ export async function geminiDebateGitDiff(
       const stages: Record<keyof DebateGitDiff, string[]> = { staged: [], unstaged: [] };
       for (const record of gitRecords(rawStatus)) {
         const match = /^([ MADTU]{2}) (.+)$/s.exec(record);
-        if (!match) throw new CodexProError("Git returned an unsupported tracked change.");
+        if (!match) throw new WorkspaceError("Git returned an unsupported tracked change.");
         const [staged, unstaged] = match[1];
         if (!snapshot.paths.has(match[2])) continue;
         if (staged !== " ") stages.staged.push(match[2]);
@@ -514,7 +514,7 @@ export async function geminiDebateGitDiff(
         signal.throwIfAborted();
         if (!files.length) return { text: "", truncated: false };
         if (files.reduce((bytes, file) => bytes + Buffer.byteLength(file) + 1, 0) > maxPathSpecBytes) {
-          throw new CodexProError("Too many tracked paths for one debate diff. Select a narrower snapshot.");
+          throw new WorkspaceError("Too many tracked paths for one debate diff. Select a narrower snapshot.");
         }
         const diffArgs = [
           "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=all",
@@ -535,25 +535,25 @@ export async function geminiDebateGitDiff(
   } catch (error) {
     if (error instanceof UnsupportedGeminiGit) {
       if (!opened) return undefined;
-      throw new CodexProError("Git metadata changed during snapshot review. Submit a new debate.");
+      throw new WorkspaceError("Git metadata changed during snapshot review. Submit a new debate.");
     }
-    if (error instanceof CodexProError) throw error;
+    if (error instanceof WorkspaceError) throw error;
     signal.throwIfAborted();
-    throw new CodexProError("Could not capture the requested debate diff.");
+    throw new WorkspaceError("Could not capture the requested debate diff.");
   }
 }
 
 async function reviewWorkspace(
-  config: CodexProConfig, guard: PathGuard, workspace: Workspace, options: GeminiGitOptions,
+  config: WorkspaceConfig, guard: PathGuard, workspace: Workspace, options: GeminiGitOptions,
   { head, deadline, run, capture }: IsolatedGit
 ) {
   const maxOutputBytes = Math.min(config.maxOutputBytes, options.maxPreviewBytes ?? config.maxOutputBytes);
   const scope = options.path?.split("/").filter(part => part !== "." && part !== "").join("/") || undefined;
   if (options.path && (path.isAbsolute(options.path) || options.path.includes("\\"))) {
-    throw new CodexProError("Git review path is unavailable in the selected workspace.");
+    throw new WorkspaceError("Git review path is unavailable in the selected workspace.");
   }
   if (scope && !await safePath(guard, workspace, scope)) {
-    throw new CodexProError("Git review path is unavailable in the selected workspace.");
+    throw new WorkspaceError("Git review path is unavailable in the selected workspace.");
   }
   const wantsStatus = options.status !== false;
   const wantsDiff = options.diff !== false;
@@ -572,7 +572,7 @@ async function reviewWorkspace(
   let additions = 0, deletions = 0, diff = "", diffTruncated = false;
   if (wantsDiff && filePaths.length > 0) {
     if (filePaths.reduce((total, file) => total + Buffer.byteLength(file) + 1, 0) > maxPathSpecBytes) {
-      throw new CodexProError("Too many changed paths for one Git review. Select a narrower path.");
+      throw new WorkspaceError("Too many changed paths for one Git review. Select a narrower path.");
     }
     const args = [
       "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=all",
@@ -586,7 +586,7 @@ async function reviewWorkspace(
           const budget = gitReviewDiffBudget(maxOutputBytes);
           ({ diff, truncated: diffTruncated } = formatReviewDiff(await capture(diffArgs, budget), budget));
         } catch {
-          throw new CodexProError("Git review failed or exceeded its time or output limit.");
+          throw new WorkspaceError("Git review failed or exceeded its time or output limit.");
         }
       } else {
         diff = redactSensitiveText((await run(diffArgs)).toString("utf8").trimEnd());

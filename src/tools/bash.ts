@@ -1,8 +1,8 @@
 import { StringDecoder } from "node:string_decoder";
 import { z } from "zod";
 import { GEMINI_SAFE_BASH_COMMAND_NAMES, isExpandedGeminiBash, isMacSharedWorkspaceBash, runBash, validateBashBatch, type BashResult } from "../bashOps.js";
-import { MAX_BASH_TIMEOUT_MS, type CodexProConfig } from "../config.js";
-import { CodexProError, type PathGuard, type Workspace } from "../guard.js";
+import { MAX_BASH_TIMEOUT_MS, type WorkspaceConfig } from "../config.js";
+import { WorkspaceError, type PathGuard, type Workspace } from "../guard.js";
 import { pathRedactions, redactPathsDeep, redactPathsInText, type PathRedactions } from "../pathLabels.js";
 import { redactSensitiveText } from "../redact.js";
 import { BASH_ANNOTATIONS, READ_ONLY_ANNOTATIONS, textResult,
@@ -37,7 +37,7 @@ function diagnosticOutput(value: string, limit: number, paths: PathRedactions): 
   ].join("\n");
 }
 
-function bashTextResult(config: CodexProConfig, result: Omit<Awaited<ReturnType<typeof runBash>>, "bashExecutable">): string {
+function bashTextResult(config: WorkspaceConfig, result: Omit<Awaited<ReturnType<typeof runBash>>, "bashExecutable">): string {
   const expanded = isExpandedGeminiBash(config);
   const full = config.bashTranscript === "full";
   const stdoutLines = countTextLines(result.stdout);
@@ -66,7 +66,7 @@ function bashTextResult(config: CodexProConfig, result: Omit<Awaited<ReturnType<
   return lines.join("\n");
 }
 
-function expandedBashPaths(config: CodexProConfig, workspace?: { id: string; root: string }): PathRedactions {
+function expandedBashPaths(config: WorkspaceConfig, workspace?: { id: string; root: string }): PathRedactions {
   const paths = pathRedactions(config, workspace);
   if (process.platform !== "win32") return paths;
   const variants: PathRedactions = [];
@@ -95,7 +95,7 @@ type BashBatchEntry = {
 };
 
 async function bashBatchResult(
-  config: CodexProConfig, guard: PathGuard, workspace: Workspace, commands: readonly string[],
+  config: WorkspaceConfig, guard: PathGuard, workspace: Workspace, commands: readonly string[],
   options: { cwd?: string; timeoutMs?: number; signal?: AbortSignal }, recordTermination?: BashTerminationObserver
 ) {
   const directory = validateBashBatch(config, guard, workspace, commands, options.cwd);
@@ -211,7 +211,7 @@ export function registerBashTool(
         const workspace = workspaces.getWorkspace(args.workspace_id);
         if (acceptsBatch) {
           if ((args.command === undefined) === (args.commands === undefined)) {
-            throw new CodexProError("Provide exactly one of command or commands.");
+            throw new WorkspaceError("Provide exactly one of command or commands.");
           }
           if (args.commands) return await bashBatchResult(config, guard, workspace, args.commands, {
             cwd: args.cwd, timeoutMs: args.timeout_ms, signal
@@ -239,7 +239,7 @@ export function registerBashTool(
       } catch (error) {
         if (!expanded || !(error instanceof Error)) throw error;
         const message = redactPathsInText(error.message, expandedBashPaths(config), windows);
-        throw new CodexProError(message, error instanceof CodexProError ? error.failureKind : undefined);
+        throw new WorkspaceError(message, error instanceof WorkspaceError ? error.failureKind : undefined);
       }
     }
   );

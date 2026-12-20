@@ -30,8 +30,6 @@ export function futureWorkerHome(): string {
   return customHome ? path.resolve(expandHome(customHome)) : path.join(os.homedir(), ".future-worker");
 }
 
-export const codexProHome = futureWorkerHome;
-
 export function profileDir(): string {
   return path.join(futureWorkerHome(), "profiles");
 }

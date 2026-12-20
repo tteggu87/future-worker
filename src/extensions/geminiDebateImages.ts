@@ -1,9 +1,9 @@
 import type { Stats } from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
-import type { CodexProConfig } from "../config.js";
+import type { WorkspaceConfig } from "../config.js";
 import { fileDigest, readFileImage, sameFileVersion } from "../fileImages.js";
-import { CodexProError, isSubpath, PathGuard, type Workspace } from "../guard.js";
+import { WorkspaceError, isSubpath, PathGuard, type Workspace } from "../guard.js";
 import { identifyImage } from "../imageOps.js";
 import { validGeminiSnapshotTarget } from "./geminiJobQueue.js";
 import { isExcludedGeminiSnapshotName } from "./geminiSnapshot.js";
@@ -26,7 +26,7 @@ export function validateDebateImagePaths(paths: readonly string[]): void {
         return parts.length > 33 || parts.some(part => isExcludedGeminiSnapshotName(part)) ||
           !imageTypes.has(path.posix.extname(relative).toLowerCase());
       })) {
-    throw new CodexProError("image_paths must contain 1–6 distinct literal workspace-relative PNG, JPEG or WebP paths.");
+    throw new WorkspaceError("image_paths must contain 1–6 distinct literal workspace-relative PNG, JPEG or WebP paths.");
   }
 }
 
@@ -36,12 +36,12 @@ interface StagedImage {
 }
 
 export async function stageDebateImages(
-  config: CodexProConfig, workspace: Workspace, jobDir: string, paths: readonly string[], checkBudget: () => void
+  config: WorkspaceConfig, workspace: Workspace, jobDir: string, paths: readonly string[], checkBudget: () => void
 ): Promise<StagedImage[]> {
   if (!paths.length) return [];
   validateDebateImagePaths(paths);
-  if (!config.imageViewer) throw new CodexProError("Workspace images are disabled by the Gemini policy.");
-  const unavailable = () => new CodexProError("A selected debate image is missing, changed or excluded by workspace policy.");
+  if (!config.imageViewer) throw new WorkspaceError("Workspace images are disabled by the Gemini policy.");
+  const unavailable = () => new WorkspaceError("A selected debate image is missing, changed or excluded by workspace policy.");
   if (!config.allowedRoots.includes(workspace.root)) throw unavailable();
   const nestedRoots = config.allowedRoots.filter(other => other !== workspace.root && isSubpath(other, workspace.root));
   const guard = new PathGuard(config);
@@ -73,9 +73,9 @@ export async function stageDebateImages(
     const extension = path.extname(relative).toLowerCase();
     const { mimeType, width, height } = identifyImage(image.data);
     if (!width || !height || mimeType === "image/gif" || mimeType !== imageTypes.get(extension)) {
-      throw new CodexProError("A debate image has invalid dimensions or does not match its file extension.");
+      throw new WorkspaceError("A debate image has invalid dimensions or does not match its file extension.");
     }
-    if (width > MAX_IMAGE_PIXELS / height) throw new CodexProError("A debate image exceeds 16 megapixels.");
+    if (width > MAX_IMAGE_PIXELS / height) throw new WorkspaceError("A debate image exceeds 16 megapixels.");
     const stagedPath = path.join(jobDir, "image-" + (staged.length + 1) + extension);
     await fsp.writeFile(stagedPath, image.data, { flag: "wx", mode: 0o600 });
     staged.push({ stagedPath, coverage: { path: relative, mime_type: mimeType, bytes: image.data.length, sha256: fileDigest(image.data) } });

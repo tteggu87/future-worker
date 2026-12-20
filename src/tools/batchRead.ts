@@ -1,7 +1,7 @@
 import path from "node:path";
 import { z } from "zod";
-import type { CodexProConfig } from "../config.js";
-import { CodexProError, type PathGuard, type Workspace } from "../guard.js";
+import type { WorkspaceConfig } from "../config.js";
+import { WorkspaceError, type PathGuard, type Workspace } from "../guard.js";
 import {
   BatchScanBudgetExceeded, DEFAULT_PREVIEW_BYTES, prepareTextPreview, prepareTextPreviewSnapshot,
   type ReadPreviewResult, type ScanBudget
@@ -46,31 +46,31 @@ type FailedEntry = { path: string; status: "skipped" | "error"; reason: string; 
 type BatchEntry = SingleEntry | MultiEntry | FailedEntry;
 
 function validatePaths(files: readonly BatchFile[]): void {
-  if (!files.length || files.length > MAX_BATCH_FILES) throw new CodexProError("Provide 1 to 32 paths in files.");
+  if (!files.length || files.length > MAX_BATCH_FILES) throw new WorkspaceError("Provide 1 to 32 paths in files.");
   const seen = new Set<string>();
   let ranges = 0;
   for (const file of files) {
     const name = file.path;
     if (!name || Buffer.byteLength(name) > 512 || path.win32.isAbsolute(name) ||
         /^[a-z]:|^~(?:[/\\]|$)|[\\\x00-\x1f\x7f]/i.test(name) || name.split("/").includes("..")) {
-      throw new CodexProError("Provide explicit workspace-relative file paths up to 512 UTF-8 bytes.");
+      throw new WorkspaceError("Provide explicit workspace-relative file paths up to 512 UTF-8 bytes.");
     }
     const normalized = path.posix.normalize(name).replace(/\/$/, "");
     const key = process.platform === "linux" ? normalized : normalized.normalize("NFC").toLowerCase();
-    if (normalized === "." || seen.has(key)) throw new CodexProError("Provide distinct normalized file paths.");
+    if (normalized === "." || seen.has(key)) throw new WorkspaceError("Provide distinct normalized file paths.");
     if (file.ranges !== undefined) {
       if (!batchRanges.safeParse(file.ranges).success ||
           file.start_line !== undefined || file.end_line !== undefined) {
-        throw new CodexProError("Provide a nonempty ranges array without start_line or end_line on the file.");
+        throw new WorkspaceError("Provide a nonempty ranges array without start_line or end_line on the file.");
       }
       if (file.ranges.some(range => range.end_line < range.start_line)) {
-        throw new CodexProError("Each range's end_line must be greater than or equal to start_line.");
+        throw new WorkspaceError("Each range's end_line must be greater than or equal to start_line.");
       }
     } else if (file.start_line !== undefined && file.end_line !== undefined && file.end_line < file.start_line) {
-      throw new CodexProError("end_line must be greater than or equal to start_line.");
+      throw new WorkspaceError("end_line must be greater than or equal to start_line.");
     }
     ranges += file.ranges?.length ?? 1;
-    if (ranges > MAX_BATCH_FILES) throw new CodexProError("Provide no more than 32 total read ranges.");
+    if (ranges > MAX_BATCH_FILES) throw new WorkspaceError("Provide no more than 32 total read ranges.");
     seen.add(key);
   }
 }
@@ -143,12 +143,12 @@ export function boundTaggedBatchRead(result: any): void {
   result.structuredContent.returned_bytes = returned;
   result.content = [{ type: "text", text: text.join("\n\n") }];
   if (Buffer.byteLength(JSON.stringify(result)) > MAX_RESULT_BYTES) {
-    throw new CodexProError("The final batch read response exceeds its byte limit. Request fewer files.");
+    throw new WorkspaceError("The final batch read response exceeds its byte limit. Request fewer files.");
   }
 }
 
 function lineRetry(
-  config: CodexProConfig, workspace: Workspace, view: ReadPreviewResult, redactPaths?: (text: string) => string
+  config: WorkspaceConfig, workspace: Workspace, view: ReadPreviewResult, redactPaths?: (text: string) => string
 ): Retry {
   const clipped = view.clipped_line;
   if (!clipped) return {};
@@ -163,7 +163,7 @@ function lineRetry(
 }
 
 async function prepareMultiRangeEntry(
-  config: CodexProConfig, guard: PathGuard, workspace: Workspace,
+  config: WorkspaceConfig, guard: PathGuard, workspace: Workspace,
   file: BatchFile, ranges: LineRange[], scan: ScanBudget, redactPaths?: (text: string) => string
 ) {
   const snapshot = await prepareTextPreviewSnapshot(config, guard, workspace, file.path, {
@@ -204,7 +204,7 @@ async function prepareMultiRangeEntry(
 }
 
 export async function readBatchToolResult(
-  config: CodexProConfig, guard: PathGuard, workspace: Workspace, files: readonly BatchFile[],
+  config: WorkspaceConfig, guard: PathGuard, workspace: Workspace, files: readonly BatchFile[],
   maxBytes?: number, redactPaths?: (text: string) => string
 ) {
   validatePaths(files);

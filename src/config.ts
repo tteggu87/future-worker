@@ -7,9 +7,7 @@ export type BashMode = "off" | "safe" | "full";
 export type GeminiBashScope = "diagnostics" | "workspace" | "full";
 export type BashTranscriptMode = "compact" | "full";
 export type BashRuntime = "auto" | "native-bash" | "wsl";
-export type WriteMode = "off" | "handoff" | "workspace";
-export const GEMINI_MODES = ["restricted", "standard", "full"] as const;
-export type GeminiMode = (typeof GEMINI_MODES)[number];
+export type WriteMode = "off" | "workspace";
 export const GEMINI_FILE_TOOLS = ["legacy", "guided", "batch", "compact"] as const;
 export type GeminiFileTools = (typeof GEMINI_FILE_TOOLS)[number];
 export const MIN_HTTP_TOKEN_BYTES = 24;
@@ -32,12 +30,10 @@ export interface WorkspaceConfig {
   authToken?: string;
   geminiProfile: boolean;
   geminiSharedRoute?: true;
-  geminiMode?: GeminiMode;
   geminiFileTools?: GeminiFileTools;
   geminiWritableRoots?: readonly string[];
   geminiBashFullRoots?: readonly string[];
   geminiCheckpointRestoreRoots?: readonly string[];
-  geminiHandoffRoots?: readonly string[];
   geminiWaitMaxMs?: number;
   visualQaRoots?: readonly string[];
   skillCatalogFile?: string;
@@ -68,8 +64,6 @@ export interface WorkspaceConfig {
   analysisEnabled?: boolean;
   analysisLimits?: AnalysisLimits;
 }
-
-export type CodexProConfig = WorkspaceConfig;
 
 export function checkpointConfigurations(config: Pick<WorkspaceConfig, "checkpoint" | "checkpoints">): readonly CheckpointConfig[] {
   if (config.checkpoints?.length) return config.checkpoints;
@@ -123,4 +117,16 @@ export const DEFAULT_BLOCKED_GLOBS = [
   ".cache",
   ".cache/**",
   "**/.cache/**"
+];
+
+export const FUTURE_WORKER_EXTRA_BLOCKED_GLOBS = [
+  "**/.future-worker",
+  "**/.future-worker/**",
+  "**/.ssh",
+  "**/.ssh/**",
+  "**/.npmrc",
+  "**/.netrc",
+  "**/.git-credentials",
+  "**/id_ecdsa*",
+  "**/.future-worker-write-*"
 ];

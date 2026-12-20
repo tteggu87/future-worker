@@ -2,12 +2,12 @@ import { constants, type Stats } from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { spawn } from "node:child_process";
-import type { CodexProConfig } from "./config.js";
+import type { WorkspaceConfig } from "./config.js";
 import { explorationIgnoreGlobs, isExplorationNoisePath } from "./exploreIgnore.js";
 import { sameFileVersion } from "./fileImages.js";
 import { searchGuardedRipgrep, withGuardedRipgrep, type GuardedRipgrep } from "./guardedRipgrep.js";
 import type { Workspace } from "./guard.js";
-import { CodexProError, PathGuard } from "./guard.js";
+import { WorkspaceError, PathGuard } from "./guard.js";
 import { listFiles, textScanByteLimit } from "./fsOps.js";
 import { redactSensitiveText } from "./redact.js";
 import { DEFAULT_ANALYSIS_LIMITS, searchWorkspaceStructured, type AnalysisSearchIntent, type StructuredSearchResult } from "./analysis/index.js";
@@ -116,7 +116,7 @@ function truncateLine(line: string, max = 400): string {
   return `${line.slice(0, max)}…`;
 }
 
-async function runRipgrep(config: CodexProConfig, guard: PathGuard, workspace: Workspace, options: SearchOptions): Promise<SearchResult> {
+async function runRipgrep(config: WorkspaceConfig, guard: PathGuard, workspace: Workspace, options: SearchOptions): Promise<SearchResult> {
   const target = guard.resolve(workspace, options.root ?? ".");
   const info = await fsp.stat(target.absPath);
   const fileByteLimit = textScanByteLimit(config);
@@ -128,7 +128,7 @@ async function runRipgrep(config: CodexProConfig, guard: PathGuard, workspace: W
       coverage: { ...coverage, scannedFiles: 0, scannedBytes: 0, reasons: ["file_bytes"], skipped: { oversizedFiles: 1 } }
     };
   }
-  if (!info.isFile() && !info.isDirectory()) throw new CodexProError("Search target is not a regular file or directory.");
+  if (!info.isFile() && !info.isDirectory()) throw new WorkspaceError("Search target is not a regular file or directory.");
   const args = [
     "--json", "--line-number", "--with-filename", "--no-heading", "--color=never",
     "--max-columns", "500", "--max-count", String(options.maxResults + 1), "--max-filesize", String(fileByteLimit)
@@ -163,11 +163,11 @@ async function runRipgrep(config: CodexProConfig, guard: PathGuard, workspace: W
     child.on("error", reject);
     child.on("close", (code) => {
       if (code === null && !outputLimited) {
-        reject(new CodexProError("Ripgrep exited before completing the search."));
+        reject(new WorkspaceError("Ripgrep exited before completing the search."));
         return;
       }
       if (code && code > 1) {
-        reject(new CodexProError(stderr.trim() || `ripgrep failed with exit code ${code}`));
+        reject(new WorkspaceError(stderr.trim() || `ripgrep failed with exit code ${code}`));
         return;
       }
       const matches: Array<{ path: string; line: number; text: string }> = [];
@@ -179,7 +179,7 @@ async function runRipgrep(config: CodexProConfig, guard: PathGuard, workspace: W
           value = JSON.parse(line);
         } catch (error) {
           if (outputLimited) continue;
-          reject(new CodexProError(`ripgrep returned malformed JSON: ${error instanceof Error ? error.message : String(error)}`));
+          reject(new WorkspaceError(`ripgrep returned malformed JSON: ${error instanceof Error ? error.message : String(error)}`));
           return;
         }
         if (value.type === "summary") {
@@ -223,7 +223,7 @@ async function runRipgrep(config: CodexProConfig, guard: PathGuard, workspace: W
   });
 }
 
-async function runBoundedSearch(config: CodexProConfig, guard: PathGuard, workspace: Workspace, options: SearchOptions, regex?: GuardedRipgrep): Promise<SearchResult> {
+async function runBoundedSearch(config: WorkspaceConfig, guard: PathGuard, workspace: Workspace, options: SearchOptions, regex?: GuardedRipgrep): Promise<SearchResult> {
   const analysisLimits = config.analysisLimits ?? DEFAULT_ANALYSIS_LIMITS;
   const fileLimit = Math.min(20_000, analysisLimits.maxInventoryFiles);
   const byteLimit = regex ? Math.min(64 * 1024 * 1024, analysisLimits.maxScannedBytes) :
@@ -314,7 +314,7 @@ async function runBoundedSearch(config: CodexProConfig, guard: PathGuard, worksp
         }
       }
     } catch (error) {
-      if (!(error instanceof CodexProError)) unreadableFiles++;
+      if (!(error instanceof WorkspaceError)) unreadableFiles++;
     }
   }
   if (regex) {
@@ -324,7 +324,7 @@ async function runBoundedSearch(config: CodexProConfig, guard: PathGuard, worksp
     const accepted = new Map<string, boolean>();
     for (const match of result.matches) {
       const origin = staged.get(match.snapshot);
-      if (!origin) throw new CodexProError("Ripgrep returned a result outside its search snapshot.");
+      if (!origin) throw new WorkspaceError("Ripgrep returned a result outside its search snapshot.");
       if (!accepted.has(match.snapshot)) {
         let valid = false;
         try {
@@ -375,7 +375,7 @@ async function runBoundedSearch(config: CodexProConfig, guard: PathGuard, worksp
       skipped.filteredFiles = 1;
       notices.push("Selected file not searched after applying the search filters.");
     } else if (!stat.isDirectory()) {
-      throw new CodexProError("Search target is not a regular file or directory.");
+      throw new WorkspaceError("Search target is not a regular file or directory.");
     }
   }
   const coverage: SearchCoverage = {
@@ -397,9 +397,9 @@ async function runBoundedSearch(config: CodexProConfig, guard: PathGuard, worksp
   return { text, matches, truncated, used: regex ? "ripgrep" : "node", coverage };
 }
 
-export async function searchWorkspace(config: CodexProConfig, guard: PathGuard, workspace: Workspace, rawOptions: Partial<SearchOptions>): Promise<SearchResult> {
+export async function searchWorkspace(config: WorkspaceConfig, guard: PathGuard, workspace: Workspace, rawOptions: Partial<SearchOptions>): Promise<SearchResult> {
   const query = rawOptions.symbol?.toString() || rawOptions.query?.toString() || "";
-  if (!query) throw new CodexProError("query is required.");
+  if (!query) throw new WorkspaceError("query is required.");
   const maxSearchResults = config.maxSearchResults ?? 200;
   const options: SearchOptions = {
     query,
@@ -421,7 +421,7 @@ export async function searchWorkspace(config: CodexProConfig, guard: PathGuard, 
   } else if (!sharedGemini && (await searchBackendStatus()).ripgrep_available) {
     lexical = await runRipgrep(config, guard, workspace, options);
   } else if (options.regex) {
-    throw new CodexProError("regex search requires ripgrep. Install rg or retry with regex=false.");
+    throw new WorkspaceError("regex search requires ripgrep. Install rg or retry with regex=false.");
   } else {
     lexical = await runBoundedSearch(config, guard, workspace, options);
   }

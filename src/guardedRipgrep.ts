@@ -3,7 +3,7 @@ import { constants } from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { CodexProError } from "./guard.js";
+import { WorkspaceError } from "./guard.js";
 
 const MAX_ACTIVE_SEARCHES = 4;
 const SEARCH_TIMEOUT_MS = 5_000;
@@ -58,20 +58,20 @@ async function operatorRipgrep(roots: readonly string[]): Promise<string> {
       // Try the next operator PATH entry.
     }
   }
-  throw new CodexProError("Regex search requires ripgrep (rg) on PATH or FUTURE_WORKER_RIPGREP. Use regex=false for literal search.");
+  throw new WorkspaceError("Regex search requires ripgrep (rg) on PATH or FUTURE_WORKER_RIPGREP. Use regex=false for literal search.");
 }
 
 export async function withGuardedRipgrep<T>(roots: readonly string[], query: string, run: (runner: GuardedRipgrep) => Promise<T>): Promise<T> {
   if (Buffer.byteLength(query) > 4_096 || query.includes("\0")) {
-    throw new CodexProError("Regex patterns must be at most 4096 UTF-8 bytes and cannot contain NUL.");
+    throw new WorkspaceError("Regex patterns must be at most 4096 UTF-8 bytes and cannot contain NUL.");
   }
-  if (activeSearches >= MAX_ACTIVE_SEARCHES) throw new CodexProError("Regex search is busy. Retry shortly.");
+  if (activeSearches >= MAX_ACTIVE_SEARCHES) throw new WorkspaceError("Regex search is busy. Retry shortly.");
   activeSearches++;
   try {
     const executable = await operatorRipgrep(roots);
     const parent = await fsp.realpath(os.tmpdir());
     if (insideRoots(parent, roots) || writableByOthers(await fsp.stat(parent))) {
-      throw new CodexProError("Regex search requires a private temporary directory outside registered workspaces.");
+      throw new WorkspaceError("Regex search requires a private temporary directory outside registered workspaces.");
     }
     const directory = await fsp.mkdtemp(path.join(parent, "future-worker-rg-"));
     try {
@@ -153,15 +153,15 @@ export function searchGuardedRipgrep(runner: GuardedRipgrep, pattern: string, ma
       remainder = input.subarray(start);
       if (chunk.length > available) stop("output");
     });
-    child.once("error", () => reject(new CodexProError("Could not start ripgrep. Use regex=false for literal search.")));
+    child.once("error", () => reject(new WorkspaceError("Could not start ripgrep. Use regex=false for literal search.")));
     child.once("close", code => {
       runner.signal.removeEventListener("abort", abort);
       if (malformed || (!limit && remainder.length)) {
-        reject(new CodexProError("Ripgrep returned an invalid search response."));
+        reject(new WorkspaceError("Ripgrep returned an invalid search response."));
       } else if (limit || code === 0 || code === 1) {
         resolve({ matches, limit, scannedFiles, scannedBytes });
       } else {
-        reject(new CodexProError("Ripgrep could not complete the search with its default regex engine. Check the pattern syntax and complexity, or use regex=false."));
+        reject(new WorkspaceError("Ripgrep could not complete the search with its default regex engine. Check the pattern syntax and complexity, or use regex=false."));
       }
     });
   });
