@@ -1,5 +1,5 @@
 import { reviewWorkspaceChanges, type ImpactFile } from "../analysis/index.js";
-import type { CodexProConfig } from "../config.js";
+import type { WorkspaceConfig } from "../config.js";
 import { isSafeGeminiGitPath } from "../extensions/geminiWorkspace.js";
 import type { PathGuard, Workspace } from "../guard.js";
 import { pathRedactions, redactPathsInText } from "../pathLabels.js";
@@ -12,7 +12,7 @@ interface ImpactSelection {
 }
 
 export async function sharedGitImpact(
-  config: CodexProConfig, guard: PathGuard, workspace: Workspace, selection: ImpactSelection,
+  config: WorkspaceConfig, guard: PathGuard, workspace: Workspace, selection: ImpactSelection,
   options: { scoped: boolean; staged: boolean }
 ): Promise<{ text: string; structured: Record<string, unknown> }> {
   const { paths, omitted, conflicts } = selection;

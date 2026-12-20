@@ -7,8 +7,8 @@ import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { z } from "zod";
 import { terminateProcessTree } from "../bashOps.js";
-import type { CodexProConfig } from "../config.js";
-import { CodexProError, isSubpath, type Workspace } from "../guard.js";
+import type { WorkspaceConfig } from "../config.js";
+import { WorkspaceError, isSubpath, type Workspace } from "../guard.js";
 import {
   cleanGeminiJobOutput, GeminiJobQueue, type GeminiJobCompletion, geminiPrivatePath, MAX_SERIALIZED_OUTPUT_TEXT,
   readGeminiPrivateFile, validateGeminiSnapshotPaths, validGeminiSnapshotTarget
@@ -120,7 +120,7 @@ type ReadinessEvent = "starting" | "ready" | ProbeFailure;
 type ProbeResult = ({ ready: true } & RunnerCapabilities) | { ready: false; reason: ProbeFailure };
 type PresetInfo = Pick<Preset, "id" | "kind">;
 
-const unavailable = () => new CodexProError("The Gemini VM runner is unavailable.");
+const unavailable = () => new WorkspaceError("The Gemini VM runner is unavailable.");
 
 function runnerStamp(filename: string): string {
   const stat = fs.lstatSync(filename);
@@ -151,7 +151,7 @@ function missingRunnerPath(filename: string, roots: readonly string[]): string {
   }
 }
 
-function validatePresets(config: Pick<CodexProConfig, "allowedRoots">, presets: Preset[]): void {
+function validatePresets(config: Pick<WorkspaceConfig, "allowedRoots">, presets: Preset[]): void {
   const keys = new Set<string>();
   for (const preset of presets) {
     const key = preset.workspaceRoot + "\0" + preset.id;
@@ -161,26 +161,26 @@ function validatePresets(config: Pick<CodexProConfig, "allowedRoots">, presets: 
         (preset.kind === "unittest" && preset.paths.length !== 1) ||
         (preset.kind === "source-check" && (preset.paths.length !== 1 || preset.paths[0] !== ".")) ||
         (preset.pytestOverlay && preset.kind !== "pytest")) {
-      throw new CodexProError("The Gemini VM preset configuration has an invalid project, ID, or target.");
+      throw new WorkspaceError("The Gemini VM preset configuration has an invalid project, ID, or target.");
     }
     keys.add(key);
   }
 }
 
-export function parseGeminiExecutionSettings(config: Pick<CodexProConfig, "allowedRoots">, value: unknown): Settings {
+export function parseGeminiExecutionSettings(config: Pick<WorkspaceConfig, "allowedRoots">, value: unknown): Settings {
   const settings = settingsSchema.parse(value);
   validatePresets(config, settings.presets);
   const projects = new Set<string>();
   for (const { workspaceRoot } of settings.projects ?? []) {
     if (!config.allowedRoots.includes(workspaceRoot) || projects.has(workspaceRoot)) {
-      throw new CodexProError("The Gemini VM project configuration has an invalid or duplicate workspace.");
+      throw new WorkspaceError("The Gemini VM project configuration has an invalid or duplicate workspace.");
     }
     projects.add(workspaceRoot);
   }
   return settings;
 }
 
-export function validateGeminiExecutionRunner(config: Pick<CodexProConfig, "allowedRoots">, filename: string): void {
+export function validateGeminiExecutionRunner(config: Pick<WorkspaceConfig, "allowedRoots">, filename: string): void {
   runnerStamp(geminiPrivatePath(filename, config.allowedRoots, unavailable));
 }
 
@@ -301,7 +301,7 @@ export class GeminiJobs {
   private readonly guestEvents = new EventEmitter();
   private activeGuest?: Promise<GeminiJobCompletion & GuestOutput>;
 
-  constructor(private readonly config: CodexProConfig, options: {
+  constructor(private readonly config: WorkspaceConfig, options: {
     settingsPath: string;
     recordError?: (reason: JobError, jobId?: string) => void;
     recordReadiness?: (reason: ReadinessEvent) => void;
@@ -520,7 +520,7 @@ export class GeminiJobs {
     const budget = GEMINI_VM_TIMEOUTS[action.type];
     const timeoutMs = input.timeoutMs ?? budget.defaultMs;
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > budget.maxMs) {
-      throw new CodexProError(`Timeout must be between 1000 and ${budget.maxMs} milliseconds.`);
+      throw new WorkspaceError(`Timeout must be between 1000 and ${budget.maxMs} milliseconds.`);
     }
     const resources = this.projects.get(workspace.root)?.resources;
     const request: GuestRequest = {
@@ -529,7 +529,7 @@ export class GeminiJobs {
       ...("command" in input && input.reviewDiff === true ? { reviewDiff: true } : {})
     };
     if (input.snapshotPaths !== undefined && action.type === "preset" && action.kind !== "source-check") {
-      throw new CodexProError("Only a source-check preset accepts snapshot_paths.");
+      throw new WorkspaceError("Only a source-check preset accepts snapshot_paths.");
     }
     const snapshotPaths = input.snapshotPaths === undefined ? undefined : validateGeminiSnapshotPaths(input.snapshotPaths);
     return this.queue.submit(workspace, input.operationId, request, {}, snapshotPaths);
@@ -593,17 +593,17 @@ export class GeminiJobs {
   private assertSupported({ action, resources, reviewDiff }: GuestRequest): void {
     const capabilities = this.capabilities();
     if (action.type === "preset" && !this.supportsOverlay(action.pytestOverlay)) {
-      throw new CodexProError("The installed Gemini VM runner does not support this pytest overlay.");
+      throw new WorkspaceError("The installed Gemini VM runner does not support this pytest overlay.");
     }
     if ((action.nodeOverlay && !capabilities?.nodeOverlayVersion) ||
         (action.type === "preset" && action.kind.startsWith("npm-") && !action.nodeOverlay)) {
-      throw new CodexProError("This project requires a commissioned Gemini VM Node overlay.");
+      throw new WorkspaceError("This project requires a commissioned Gemini VM Node overlay.");
     }
     if (resources && !capabilities?.resourceVersion) {
-      throw new CodexProError("The installed Gemini VM runner does not support project resource settings.");
+      throw new WorkspaceError("The installed Gemini VM runner does not support project resource settings.");
     }
     if (reviewDiff && !capabilities?.reviewDiffVersion) {
-      throw new CodexProError("The installed Gemini VM runner does not support review-only diffs.");
+      throw new WorkspaceError("The installed Gemini VM runner does not support review-only diffs.");
     }
   }
 
@@ -611,15 +611,15 @@ export class GeminiJobs {
     const nodeOverlay = this.projects.get(workspace.root)?.nodeOverlay;
     const nodeSelection = nodeOverlay ? { workspaceId: workspace.id, nodeOverlay } : {};
     if ("command" in input) {
-      if (!allowGuestCommand) throw new CodexProError("Guest commands require Gemini full mode.");
+      if (!allowGuestCommand) throw new WorkspaceError("Guest commands require Gemini full mode.");
       if (typeof input.command !== "string" || !input.command.trim() || input.command.includes("\0") ||
           Buffer.byteLength(input.command, "utf8") > 8192) {
-        throw new CodexProError("The guest command must be 1–8192 bytes and contain no NUL characters.");
+        throw new WorkspaceError("The guest command must be 1–8192 bytes and contain no NUL characters.");
       }
       return { type: "command", command: input.command, ...nodeSelection };
     }
     const preset = this.configuredPresets.find((entry) => entry.workspaceRoot === workspace.root && entry.id === input.preset);
-    if (!preset) throw new CodexProError("This Gemini VM preset is not registered for the workspace.");
+    if (!preset) throw new WorkspaceError("This Gemini VM preset is not registered for the workspace.");
     return {
       type: "preset", preset: preset.id, kind: preset.kind, paths: preset.paths,
       ...(preset.kind.startsWith("npm-") ? nodeSelection : {}),
@@ -641,7 +641,7 @@ export class GeminiJobs {
       this.assertSupported(request);
       let wire = request;
       if (request.action.type === "preset" && request.action.kind === "source-check") {
-        if (changedPaths && !changedPaths.length) throw new CodexProError("Candidate source validation requires changed files.");
+        if (changedPaths && !changedPaths.length) throw new WorkspaceError("Candidate source validation requires changed files.");
         const script = await fsp.readFile(new URL("../../scripts/guest-source-check.py", import.meta.url), "utf8");
         const args = (changedPaths ?? []).map(name => createHash("sha256").update(name).digest("hex")).join(" ");
         const command = `exec /python/bin/python3 -I -B - ${args} <<'CODEXPRO_SOURCE_CHECK'\n${script}\nCODEXPRO_SOURCE_CHECK`;

@@ -3,8 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
-import type { CodexProConfig } from "../config.js";
-import { CodexProError, isSubpath, PathGuard, type Workspace } from "../guard.js";
+import type { WorkspaceConfig } from "../config.js";
+import { WorkspaceError, isSubpath, PathGuard, type Workspace } from "../guard.js";
 import { pathRedactions, redactPathsInText, type PathRedactions } from "../pathLabels.js";
 import { hasSecretValue } from "../redact.js";
 import { workspaceIdForRoot } from "../workspaceCatalog.js";
@@ -23,7 +23,7 @@ const GLOBAL_CACHE_NAME = /^(?:__pycache__|venv|dist|build|coverage)$/i;
 const GLOBAL_CACHE_EXT = /\.(?:pyc|pyo)$/i;
 const UTF8 = { fatal: true, ignoreBOM: true };
 
-type CatalogConfig = Pick<CodexProConfig,
+type CatalogConfig = Pick<WorkspaceConfig,
   "allowedRoots" | "blockedGlobs" | "contextDir" | "exposeAbsolutePaths" | "geminiProfile" | "skillCatalogFile" | "skillsDir">;
 
 const catalogPolicy = z.strictObject({
@@ -132,7 +132,7 @@ function readPolicy(config: CatalogConfig, filename: string): z.infer<typeof cat
     if (config.allowedRoots.some((root) => isSubpath(canonical, root))) throw new Error();
     return catalogPolicy.parse(JSON.parse(decode(readRegularFile(canonical, MAX_POLICY_BYTES, true))));
   } catch {
-    throw new CodexProError("Skill catalog must be an owner-only version 1 JSON regular file outside all registered workspaces.");
+    throw new WorkspaceError("Skill catalog must be an owner-only version 1 JSON regular file outside all registered workspaces.");
   }
 }
 
@@ -156,8 +156,8 @@ export function resolveSkillsDir(rawDir: string, allowedRoots: readonly string[]
     }
     return real;
   } catch (error) {
-    if (error instanceof CodexProError) throw error;
-    throw new CodexProError(error instanceof Error ? error.message : "Skills directory is unavailable.");
+    if (error instanceof WorkspaceError) throw error;
+    throw new WorkspaceError(error instanceof Error ? error.message : "Skills directory is unavailable.");
   }
 }
 
@@ -438,7 +438,7 @@ function levenshtein(a: string, b: string): number {
   return prev[n];
 }
 
-function formatAmbiguousError(query: string, matches: readonly PublishedEntry[]): CodexProError {
+function formatAmbiguousError(query: string, matches: readonly PublishedEntry[]): WorkspaceError {
   const list = matches.slice(0, 8)
     .map((m) => `${m.manifest.frontmatter.name} [${m.scope}] (${m.manifest.frontmatter.description})`)
     .join("; ");
@@ -446,7 +446,7 @@ function formatAmbiguousError(query: string, matches: readonly PublishedEntry[])
   const hint = uniqueNames.size === 1
     ? 'Specify workspace_id or source ("workspace" or "global") to disambiguate.'
     : "Specify the exact skill name.";
-  return new CodexProError(`Multiple skills match "${query}": ${list}. ${hint}`);
+  return new WorkspaceError(`Multiple skills match "${query}": ${list}. ${hint}`);
 }
 
 function resolveSkillMatch(
@@ -519,7 +519,7 @@ function resolveSkillMatch(
   }
 
   const available = candidates.slice(0, 20).map((c) => c.manifest.frontmatter.name).join(", ");
-  throw new CodexProError(
+  throw new WorkspaceError(
     available
       ? `Skill "${query}" not found. Available skills: ${available}.`
       : `Skill "${query}" not found. No skills are currently available.`
@@ -571,7 +571,7 @@ export class PublishedSkills {
   list(cursor?: string): { skills: SkillManifestEntry[]; nextCursor?: string } {
     const start = cursor === undefined ? 0 : Number(cursor);
     if (cursor !== undefined && (!/^[1-9][0-9]{0,2}$/.test(cursor) || start % PAGE_SIZE !== 0 || start >= this.entries.length)) {
-      throw new CodexProError("Unknown skill catalog cursor");
+      throw new WorkspaceError("Unknown skill catalog cursor");
     }
     const end = start + PAGE_SIZE;
     return {
@@ -608,10 +608,10 @@ export class PublishedSkills {
     });
     const { entry, matchKind } = resolveSkillMatch(scoped, options.name);
     const file = entry.files.get(options.subpath ?? "SKILL.md");
-    if (!file) throw new CodexProError("Published skill resource not found.");
+    if (!file) throw new WorkspaceError("Published skill resource not found.");
     const wanted = file.bytes.subarray(0, options.maxBytes);
     if ("blob" in file.resource && wanted.length !== file.bytes.length) {
-      throw new CodexProError("Published binary skill asset exceeds max_bytes. Use the MCP resource URI instead.");
+      throw new WorkspaceError("Published binary skill asset exceeds max_bytes. Use the MCP resource URI instead.");
     }
     const text = "text" in file.resource
       ? new TextDecoder("utf-8", UTF8).decode(wanted, { stream: wanted.length < file.bytes.length })
@@ -760,7 +760,7 @@ export function loadPublishedSkills(config: CatalogConfig, workspace?: Pick<Work
     }
   }
 
-  const guard = new PathGuard(config as CodexProConfig);
+  const guard = new PathGuard(config as WorkspaceConfig);
   const labels = pathRedactions({
     allowedRoots: config.allowedRoots,
     skillsDir: resolvedSkillsDir ?? config.skillsDir
@@ -779,7 +779,7 @@ export function loadPublishedSkills(config: CatalogConfig, workspace?: Pick<Work
         entries.push(entry);
         watchedWorkspaceDirs.push(absDirectory);
       } catch {
-        throw new CodexProError(`Skill catalog entry ${index + 1} has an invalid workspace, path, file, or frontmatter.`);
+        throw new WorkspaceError(`Skill catalog entry ${index + 1} has an invalid workspace, path, file, or frontmatter.`);
       }
     }
   }

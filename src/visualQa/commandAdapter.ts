@@ -1,5 +1,5 @@
 import { promises as fs } from "node:fs";
-import { CodexProError } from "../guard.js";
+import { WorkspaceError } from "../guard.js";
 import { runVisualCommand } from "./process.js";
 import type { CommandPreset, VisualShotMetadata } from "./types.js";
 
@@ -12,7 +12,7 @@ export async function captureCommand({ preset, cwd, directory, shots, signal, pr
   processStateDir?: string;
 }): Promise<{ metadata: Record<string, VisualShotMetadata> }> {
   if (!(await fs.lstat(directory)).isDirectory() || (await fs.readdir(directory)).length) {
-    throw new CodexProError("Visual QA capture requires an empty staging directory.");
+    throw new WorkspaceError("Visual QA capture requires an empty staging directory.");
   }
   await runVisualCommand(preset.command.cmd, {
     cwd, signal, processStateDir,

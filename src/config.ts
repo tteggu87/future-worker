@@ -76,8 +76,6 @@ export interface WorkspaceConfig {
   analysisLimits?: AnalysisLimits;
 }
 
-export type CodexProConfig = WorkspaceConfig;
-
 export function checkpointConfigurations(config: Pick<WorkspaceConfig, "checkpoint" | "checkpoints">): readonly CheckpointConfig[] {
   if (config.checkpoints?.length) return config.checkpoints;
   return config.checkpoint ? [config.checkpoint] : [];

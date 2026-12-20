@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { geminiGitChanges, geminiGitLog } from "../extensions/geminiWorkspace.js";
 import { gitLog, readGitReviewDiff, readGitReviewStats, readGitReviewStatus } from "../gitOps.js";
-import { CodexProError } from "../guard.js";
+import { WorkspaceError } from "../guard.js";
 import { redactSensitiveText } from "../redact.js";
 import { READ_ONLY_ANNOTATIONS, textResult, type RegisterTool, type WorkspaceIdSchema, type WorkspaceToolContext } from "./contracts.js";
 import { sharedGitImpact } from "./gitImpact.js";
@@ -36,7 +36,7 @@ export function registerGitTools(
     if ((!status && !diff && !impact && (args.path !== undefined || args.staged !== undefined)) ||
         (!status && args.untracked_mode !== undefined) || (!diff && args.include_diff !== undefined) ||
         (!log && args.limit !== undefined)) {
-      throw new CodexProError("Use path/staged with status, diff or impact, untracked_mode with status, include_diff with diff, and limit with log.");
+      throw new WorkspaceError("Use path/staged with status, diff or impact, untracked_mode with status, include_diff with diff, and limit with log.");
     }
     const structured: Record<string, unknown> = { workspace_id: workspace.id };
     const sections: string[] = [];

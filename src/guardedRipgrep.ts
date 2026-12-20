@@ -3,7 +3,7 @@ import { constants } from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { CodexProError } from "./guard.js";
+import { WorkspaceError } from "./guard.js";
 
 const MAX_ACTIVE_SEARCHES = 4;
 const SEARCH_TIMEOUT_MS = 5_000;
@@ -58,20 +58,20 @@ async function operatorRipgrep(roots: readonly string[]): Promise<string> {
       // Try the next operator PATH entry.
     }
   }
-  throw new CodexProError("Regex search requires ripgrep (rg) on PATH or FUTURE_WORKER_RIPGREP. Use regex=false for literal search.");
+  throw new WorkspaceError("Regex search requires ripgrep (rg) on PATH or FUTURE_WORKER_RIPGREP. Use regex=false for literal search.");
 }
 
 export async function withGuardedRipgrep<T>(roots: readonly string[], query: string, run: (runner: GuardedRipgrep) => Promise<T>): Promise<T> {
   if (Buffer.byteLength(query) > 4_096 || query.includes("\0")) {
-    throw new CodexProError("Regex patterns must be at most 4096 UTF-8 bytes and cannot contain NUL.");
+    throw new WorkspaceError("Regex patterns must be at most 4096 UTF-8 bytes and cannot contain NUL.");
   }
-  if (activeSearches >= MAX_ACTIVE_SEARCHES) throw new CodexProError("Regex search is busy. Retry shortly.");
+  if (activeSearches >= MAX_ACTIVE_SEARCHES) throw new WorkspaceError("Regex search is busy. Retry shortly.");
   activeSearches++;
   try {
     const executable = await operatorRipgrep(roots);
     const parent = await fsp.realpath(os.tmpdir());
     if (insideRoots(parent, roots) || writableByOthers(await fsp.stat(parent))) {
-      throw new CodexProError("Regex search requires a private temporary directory outside registered workspaces.");
+      throw new WorkspaceError("Regex search requires a private temporary directory outside registered workspaces.");
     }
     const directory = await fsp.mkdtemp(path.join(parent, "future-worker-rg-"));
     try {
@@ -104,14 +104,14 @@ export function parsePositions(output: string, limit?: Limit): Result {
     const end = output.indexOf("\n", nul + 1);
     if (end < 0) break;
     const fields = /^(\d+):(\d+):/.exec(output.slice(nul + 1, end));
-    if (!fields) throw new CodexProError("Ripgrep returned invalid search coordinates.");
+    if (!fields) throw new WorkspaceError("Ripgrep returned invalid search coordinates.");
     matches.push({ snapshot: output.slice(start, nul).replace(/^\.[\\/]/, ""), line: Number(fields[1]), column: Number(fields[2]) });
     start = end + 1;
   }
   const stats = limit ? "" : output.slice(start);
   const files = /^(\d+) files searched\r?$/m.exec(stats);
   const bytes = /^(\d+) bytes searched\r?$/m.exec(stats);
-  if (!limit && (!files || !bytes)) throw new CodexProError("Ripgrep returned an incomplete search response.");
+  if (!limit && (!files || !bytes)) throw new WorkspaceError("Ripgrep returned an incomplete search response.");
   return { matches, limit, scannedFiles: files ? Number(files[1]) : null, scannedBytes: bytes ? Number(bytes[1]) : null };
 }
 
@@ -146,7 +146,7 @@ export function searchGuardedRipgrep(runner: GuardedRipgrep, pattern: string, ma
       bytes += chunk.length;
       if (chunk.length > available) stop("output");
     });
-    child.once("error", () => reject(new CodexProError("Could not start ripgrep. Use regex=false for literal search.")));
+    child.once("error", () => reject(new WorkspaceError("Could not start ripgrep. Use regex=false for literal search.")));
     child.once("close", code => {
       runner.signal.removeEventListener("abort", abort);
       if (limit || code === 0 || code === 1) {
@@ -160,7 +160,7 @@ export function searchGuardedRipgrep(runner: GuardedRipgrep, pattern: string, ma
           resolve(result);
         } catch (error) { reject(error); }
       } else {
-        reject(new CodexProError("Ripgrep could not complete the search with its default regex engine. Check the pattern syntax and complexity, or use regex=false."));
+        reject(new WorkspaceError("Ripgrep could not complete the search with its default regex engine. Check the pattern syntax and complexity, or use regex=false."));
       }
     });
   });

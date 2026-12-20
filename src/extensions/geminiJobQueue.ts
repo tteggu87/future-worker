@@ -3,8 +3,8 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
-import type { CodexProConfig } from "../config.js";
-import { CodexProError, isSubpath, workspaceIdForRoot, type Workspace } from "../guard.js";
+import type { WorkspaceConfig } from "../config.js";
+import { WorkspaceError, isSubpath, workspaceIdForRoot, type Workspace } from "../guard.js";
 import { pathRedactions, redactPathsInText } from "../pathLabels.js";
 import { redactSensitiveText } from "../redact.js";
 import { takeGeminiSnapshot } from "./geminiSnapshot.js";
@@ -157,12 +157,12 @@ export function validateGeminiSnapshotPaths(paths: string[]): string[] {
   if (!Array.isArray(paths) || paths.length < 1 || paths.length > 16 ||
       paths.some((entry) => typeof entry !== "string" || entry.length > 512 || !validGeminiSnapshotTarget(entry)) ||
       new Set(paths).size !== paths.length || (paths.length > 1 && paths.includes("."))) {
-    throw new CodexProError("snapshot_paths must contain 1–16 distinct literal relative paths, or a single '.' to copy the workspace.");
+    throw new WorkspaceError("snapshot_paths must contain 1–16 distinct literal relative paths, or a single '.' to copy the workspace.");
   }
   return [...paths].sort();
 }
 
-export function cleanGeminiJobOutput(config: CodexProConfig, data: string, replacements: ReadonlyArray<readonly [string, string]>): string {
+export function cleanGeminiJobOutput(config: WorkspaceConfig, data: string, replacements: ReadonlyArray<readonly [string, string]>): string {
   let output = data.replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
   for (const [filename, label] of replacements) output = output.replaceAll(filename, label);
   if (config.authToken) output = output.replaceAll(config.authToken, "[REDACTED_SECRET]");
@@ -188,7 +188,7 @@ export class GeminiJobQueue<Request, Output extends object> {
   private stopping = false;
   private blocked = false;
 
-  constructor(private readonly config: CodexProConfig, private readonly backend: Backend<Request, Output>) {
+  constructor(private readonly config: WorkspaceConfig, private readonly backend: Backend<Request, Output>) {
     const waitLimit = backend.waitMaxMs ?? GEMINI_DEFAULT_WAIT_MS;
     this.waitLimit = Math.min(config.geminiWaitMaxMs ?? waitLimit, backend.waitMaxMs ?? GEMINI_MAX_WAIT_MS, GEMINI_MAX_WAIT_MS);
     const unavailable = () => this.unavailable();
@@ -321,10 +321,10 @@ export class GeminiJobQueue<Request, Output extends object> {
           fs.realpathSync.native(workspace.root) !== workspace.root ||
           !fs.lstatSync(workspace.root).isDirectory()) throw new Error();
     } catch {
-      throw new CodexProError("Select an available registered workspace.");
+      throw new WorkspaceError("Select an available registered workspace.");
     }
     if (this.backend.allowedWorkspaces && !this.backend.allowedWorkspaces.includes(workspace.root)) {
-      throw new CodexProError(`This registered workspace is not enabled for ${this.backend.name}. Ask the operator to update its workspace allowlist.`);
+      throw new WorkspaceError(`This registered workspace is not enabled for ${this.backend.name}. Ask the operator to update its workspace allowlist.`);
     }
   }
 
@@ -333,10 +333,10 @@ export class GeminiJobQueue<Request, Output extends object> {
     this.assertWorkspace(workspace);
     if (this.stopping) throw this.unavailable();
     if (this.backend.runHost && snapshotPaths !== undefined) {
-      throw new CodexProError("This host job does not take workspace snapshots.");
+      throw new WorkspaceError("This host job does not take workspace snapshots.");
     }
     if (typeof operationId !== "string" || !GEMINI_OPERATION_ID.test(operationId)) {
-      throw new CodexProError("operation_id must contain 8–128 letters, digits, dots, underscores, or dashes.");
+      throw new WorkspaceError("operation_id must contain 8–128 letters, digits, dots, underscores, or dashes.");
     }
     const operation = hash(JSON.stringify([workspace.id, operationId]));
     const identity = this.backend.fingerprintInput?.(request) ?? request;
@@ -353,7 +353,7 @@ export class GeminiJobQueue<Request, Output extends object> {
       throw this.unavailable();
     }
     if (replay === "legacy") return { duplicate: true, reason: "legacy_result_unavailable" };
-    if (replay === "conflict") throw new CodexProError("The operation_id is already used for a different request.");
+    if (replay === "conflict") throw new WorkspaceError("The operation_id is already used for a different request.");
     if (replay) {
       const current = this.withLiveProgress(replay);
       if (current.result.workspace_id !== workspace.id) throw this.unavailable();
@@ -361,14 +361,14 @@ export class GeminiJobQueue<Request, Output extends object> {
     }
     if (this.isClosed() || !this.backend.ready()) throw this.unavailable();
     if (this.workspaceHasPendingPublication(workspace.id)) {
-      throw new CodexProError("This workspace has a publication awaiting journal reconciliation.");
+      throw new WorkspaceError("This workspace has a publication awaiting journal reconciliation.");
     }
     this.backend.validateNew?.(request);
     if ([...this.jobs.values()].filter(job => job.record.result.status === "queued").length >= MAX_WAITING) {
-      throw new CodexProError(`The ${this.backend.name} job queue is full. Try again shortly.`);
+      throw new WorkspaceError(`The ${this.backend.name} job queue is full. Try again shortly.`);
     }
     if (!this.store.canReserve()) {
-      throw new CodexProError(`The ${this.backend.name} operation store is full. Try again later.`);
+      throw new WorkspaceError(`The ${this.backend.name} operation store is full. Try again later.`);
     }
     const jobId = randomBytes(32).toString("base64url");
     const record: GeminiJobRecord = {
@@ -415,7 +415,7 @@ export class GeminiJobQueue<Request, Output extends object> {
     if (this.isClosed()) throw this.unavailable();
     const record = this.find(workspace, jobId);
     if (this.isClosed() || !record.finishedAt || record.result.status !== "succeeded") {
-      throw new CodexProError("Only a completed successful job can record a publication.");
+      throw new WorkspaceError("Only a completed successful job can record a publication.");
     }
     const patch = this.output(update(this.response(record)));
     try {
@@ -428,7 +428,7 @@ export class GeminiJobQueue<Request, Output extends object> {
 
   async wait(workspace: Workspace, jobId: string, waitMs: number, signal?: AbortSignal): Promise<JobResponse<Output>> {
     if (!Number.isInteger(waitMs) || waitMs < 0 || waitMs > this.waitLimit) {
-      throw new CodexProError(`wait_ms must be an integer between 0 and ${this.waitLimit}.`);
+      throw new WorkspaceError(`wait_ms must be an integer between 0 and ${this.waitLimit}.`);
     }
     const record = this.find(workspace, jobId);
     if (!waitMs || signal?.aborted || record.finishedAt !== undefined) {
@@ -496,8 +496,8 @@ export class GeminiJobQueue<Request, Output extends object> {
     }
   }
 
-  private unavailable(): CodexProError {
-    return new CodexProError(`The ${this.backend.name} runner or job state is unavailable.`);
+  private unavailable(): WorkspaceError {
+    return new WorkspaceError(`The ${this.backend.name} runner or job state is unavailable.`);
   }
 
   private report(reason: Parameters<GeminiJobErrorReporter>[0], jobId?: string): void {
@@ -554,7 +554,7 @@ export class GeminiJobQueue<Request, Output extends object> {
       }
       if (record?.result.workspace_id === workspace.id) return this.withLiveProgress(record);
     }
-    throw new CodexProError("The workspace job was not found or has expired.");
+    throw new WorkspaceError("The workspace job was not found or has expired.");
   }
 
   private prune(now = Date.now()): void {
@@ -770,7 +770,7 @@ export class GeminiJobQueue<Request, Output extends object> {
       completion = {
         status: signal.reason === deadline ? "timed_out" : signal.aborted ? "cancelled" : "failed",
         message: signal.reason === deadline ? deadline.message :
-          signal.aborted ? undefined : error instanceof CodexProError ? error.message : "Could not prepare the workspace or start the runner."
+          signal.aborted ? undefined : error instanceof WorkspaceError ? error.message : "Could not prepare the workspace or start the runner."
       };
     } finally {
       clearTimeout(timer);

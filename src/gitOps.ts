@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import type { CodexProConfig } from "./config.js";
+import type { WorkspaceConfig } from "./config.js";
 import { resolveBashInvocation } from "./bashOps.js";
 import type { Workspace } from "./guard.js";
 import { isSubpath, normalizeRelPath, PathGuard } from "./guard.js";
@@ -27,7 +27,7 @@ export interface GitRuntimeStatus {
   bash_runtime?: string;
 }
 
-export function gitEnv(config: CodexProConfig): NodeJS.ProcessEnv {
+export function gitEnv(config: WorkspaceConfig): NodeJS.ProcessEnv {
   if (!config.geminiProfile) return { ...process.env, NO_COLOR: "1" };
   const env: NodeJS.ProcessEnv = {
     NO_COLOR: "1",
@@ -41,12 +41,12 @@ export function gitEnv(config: CodexProConfig): NodeJS.ProcessEnv {
   return env;
 }
 
-function gitArgs(config: CodexProConfig, args: string[]): string[] {
+function gitArgs(config: WorkspaceConfig, args: string[]): string[] {
   if (!config.geminiProfile) return args;
   return ["--literal-pathspecs", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", ...args];
 }
 
-export function gitExecutableInfo(config: CodexProConfig): { executable: string; source: GitRuntimeStatus["source"] } {
+export function gitExecutableInfo(config: WorkspaceConfig): { executable: string; source: GitRuntimeStatus["source"] } {
   if (config.gitExecutable) return { executable: config.gitExecutable, source: "configured" };
   if (process.platform === "win32") {
     try {
@@ -62,7 +62,7 @@ export function gitExecutableInfo(config: CodexProConfig): { executable: string;
   return { executable: "git", source: "path" };
 }
 
-export function gitRuntimeStatus(config: CodexProConfig): GitRuntimeStatus {
+export function gitRuntimeStatus(config: WorkspaceConfig): GitRuntimeStatus {
   const info = gitExecutableInfo(config);
   const result = spawnSync(info.executable, ["--version"], {
     encoding: "utf8",
@@ -86,7 +86,7 @@ export function gitRuntimeStatus(config: CodexProConfig): GitRuntimeStatus {
   };
 }
 
-export function gitExecutable(config: CodexProConfig): string {
+export function gitExecutable(config: WorkspaceConfig): string {
   return gitExecutableInfo(config).executable;
 }
 
@@ -94,7 +94,7 @@ function defaultGitContext(workspace: Workspace): GitContext {
   return { cwd: workspace.root, root: workspace.root };
 }
 
-function nearestGitContext(config: CodexProConfig, guard: PathGuard, workspace: Workspace, filePath?: string): GitContext {
+function nearestGitContext(config: WorkspaceConfig, guard: PathGuard, workspace: Workspace, filePath?: string): GitContext {
   if (!filePath?.trim()) return defaultGitContext(workspace);
   const resolved = guard.resolve(workspace, filePath);
   let probe = resolved.absPath;
@@ -146,7 +146,7 @@ function rewriteStatusPaths(output: string, context: GitContext, workspace: Work
   }).join("\n");
 }
 
-function runGit(config: CodexProConfig, workspace: Workspace, args: string[], maxOutputBytes: number, context = defaultGitContext(workspace), rewritePaths = false): string {
+function runGit(config: WorkspaceConfig, workspace: Workspace, args: string[], maxOutputBytes: number, context = defaultGitContext(workspace), rewritePaths = false): string {
   const result = spawnSync(gitExecutable(config), gitArgs(config, args), {
     cwd: context.cwd,
     encoding: "utf8",
@@ -180,7 +180,7 @@ function outputLines(output: string): string[] {
   return output.trim() === "(no output)" ? [] : output.split("\n").map((line) => line.trim()).filter(Boolean);
 }
 
-export function gitStatus(config: CodexProConfig, workspace: Workspace, guard?: PathGuard, filePath?: string, staged = false): string {
+export function gitStatus(config: WorkspaceConfig, workspace: Workspace, guard?: PathGuard, filePath?: string, staged = false): string {
   const args = staged ? ["diff", "--cached", "--name-status"] : ["status", "--short", "--branch"];
   const context = guard && filePath?.trim() ? nearestGitContext(config, guard, workspace, filePath) : defaultGitContext(workspace);
   if (filePath?.trim()) {
@@ -190,7 +190,7 @@ export function gitStatus(config: CodexProConfig, workspace: Workspace, guard?: 
   return runGit(config, workspace, args, config.maxOutputBytes, context, true);
 }
 
-export function gitDiff(config: CodexProConfig, guard: PathGuard, workspace: Workspace, filePath?: string, staged = false): string {
+export function gitDiff(config: WorkspaceConfig, guard: PathGuard, workspace: Workspace, filePath?: string, staged = false): string {
   const args = ["diff", "--no-color", "--no-ext-diff", "--no-textconv"];
   const context = nearestGitContext(config, guard, workspace, filePath);
   if (staged) args.push("--staged");
@@ -199,7 +199,7 @@ export function gitDiff(config: CodexProConfig, guard: PathGuard, workspace: Wor
 }
 
 export function gitDiffStats(
-  config: CodexProConfig, guard: PathGuard, workspace: Workspace, filePath?: string, staged = false
+  config: WorkspaceConfig, guard: PathGuard, workspace: Workspace, filePath?: string, staged = false
 ): { additions: number; deletions: number; changed: boolean; error?: string } {
   const args = ["diff", "--numstat", "--no-ext-diff", "--no-textconv"];
   const context = nearestGitContext(config, guard, workspace, filePath);
@@ -217,7 +217,7 @@ export function gitDiffStats(
   return { additions, deletions, changed: lines.length > 0 };
 }
 
-export function gitDiffStatus(config: CodexProConfig, guard: PathGuard, workspace: Workspace, filePath?: string, staged = false): string {
+export function gitDiffStatus(config: WorkspaceConfig, guard: PathGuard, workspace: Workspace, filePath?: string, staged = false): string {
   const args = ["diff", "--name-status"];
   const context = nearestGitContext(config, guard, workspace, filePath);
   if (staged) args.push("--staged");
@@ -236,7 +236,7 @@ export function gitDiffStatus(config: CodexProConfig, guard: PathGuard, workspac
 
 const gitReviewTimeoutMs = 20_000;
 
-function runReviewGit(config: CodexProConfig, context: GitContext, args: string[], bytes: number, timeout = gitReviewTimeoutMs) {
+function runReviewGit(config: WorkspaceConfig, context: GitContext, args: string[], bytes: number, timeout = gitReviewTimeoutMs) {
   return captureGitOutput(gitExecutable(config), gitArgs(config, ["--literal-pathspecs", ...args]),
     context.cwd, gitEnv(config), bytes, timeout);
 }
@@ -246,7 +246,7 @@ function reviewScope(context: GitContext): string[] {
 }
 
 export async function readGitReviewDiff(
-  config: CodexProConfig, guard: PathGuard, workspace: Workspace, filePath?: string, staged = false
+  config: WorkspaceConfig, guard: PathGuard, workspace: Workspace, filePath?: string, staged = false
 ): Promise<{ diff: string; truncated: boolean; error?: string }> {
   const context = nearestGitContext(config, guard, workspace, filePath);
   const budget = gitReviewDiffBudget(config.maxOutputBytes);
@@ -262,7 +262,7 @@ export async function readGitReviewDiff(
 }
 
 export async function readGitReviewStats(
-  config: CodexProConfig, guard: PathGuard, workspace: Workspace, filePath?: string, staged = false
+  config: WorkspaceConfig, guard: PathGuard, workspace: Workspace, filePath?: string, staged = false
 ): Promise<{ additions: number | null; deletions: number | null; changed: boolean; error?: string }> {
   const context = nearestGitContext(config, guard, workspace, filePath);
   try {
@@ -289,7 +289,7 @@ export async function readGitReviewStats(
   }
 }
 
-export async function readGitReviewStatus(config: CodexProConfig, guard: PathGuard, workspace: Workspace, options: {
+export async function readGitReviewStatus(config: WorkspaceConfig, guard: PathGuard, workspace: Workspace, options: {
   path?: string; staged?: boolean; untrackedMode?: UntrackedMode;
 } = {}) {
   const context = nearestGitContext(config, guard, workspace, options.path);
@@ -358,7 +358,7 @@ export async function readGitReviewStatus(config: CodexProConfig, guard: PathGua
   return { ...display, changedPaths, untrackedPaths: allUntracked, error };
 }
 
-export function gitLog(config: CodexProConfig, workspace: Workspace, maxCount = 8): string {
+export function gitLog(config: WorkspaceConfig, workspace: Workspace, maxCount = 8): string {
   const count = Math.max(1, Math.min(Math.floor(maxCount), 30));
   return runGit(config, workspace, ["log", `--max-count=${count}`, "--oneline", "--decorate"], config.maxOutputBytes);
 }

@@ -1,10 +1,10 @@
 import fsp from "node:fs/promises";
 import { z } from "zod";
 import { invalidateWorkspaceAnalysis } from "../analysis/index.js";
-import { checkpointConfigurations, effectiveGeminiFileTools, type CodexProConfig } from "../config.js";
+import { checkpointConfigurations, effectiveGeminiFileTools, type WorkspaceConfig } from "../config.js";
 import { applyGeminiEdits, applyGeminiPatch } from "../extensions/geminiPatch.js";
 import { editTextFile, writeTextFile } from "../fsOps.js";
-import { CodexProError, isSubpath, type Workspace } from "../guard.js";
+import { WorkspaceError, isSubpath, type Workspace } from "../guard.js";
 import { pathRedactions, redactPathsInText } from "../pathLabels.js";
 import { DEFAULT_PREVIEW_BYTES, prepareTextPreviewSnapshot } from "../readPreview.js";
 import { prepareReadView, readRanges, readViewFields, sectionSummary, validateView } from "./readViews.js";
@@ -14,7 +14,7 @@ import type { CheckpointJournal } from "./checkpoint.js";
 import { LOCAL_WRITE_ANNOTATIONS, READ_ONLY_ANNOTATIONS, diffBlock, mutationDiffFields, mutationDiffStats,
   parseBool, textResult, type RegisterTool, type WorkspaceIdSchema, type WorkspaceToolContext } from "./contracts.js";
 
-export function workspaceWriteRestriction(config: CodexProConfig, workspace?: Workspace, checkpointStore?: CheckpointJournal) {
+export function workspaceWriteRestriction(config: WorkspaceConfig, workspace?: Workspace, checkpointStore?: CheckpointJournal) {
   if (config.geminiWritableRoots !== undefined && workspace && !config.geminiWritableRoots.includes(workspace.root)) {
     return "workspace_read_only" as const;
   }
@@ -24,13 +24,13 @@ export function workspaceWriteRestriction(config: CodexProConfig, workspace?: Wo
   return undefined;
 }
 
-export function assertWriteToolAllowed(config: CodexProConfig, _relPath: string, workspace?: Workspace, checkpointStore?: CheckpointJournal): void {
+export function assertWriteToolAllowed(config: WorkspaceConfig, _relPath: string, workspace?: Workspace, checkpointStore?: CheckpointJournal): void {
   if (config.writeMode !== "workspace") {
-    throw new CodexProError("Workspace writes are disabled.");
+    throw new WorkspaceError("Workspace writes are disabled.");
   }
   const restriction = workspaceWriteRestriction(config, workspace, checkpointStore);
-  if (restriction === "workspace_read_only") throw new CodexProError("This workspace is read-only.");
-  if (restriction === "checkpoint_required") throw new CodexProError("The protected workspace requires a checkpoint journal.");
+  if (restriction === "workspace_read_only") throw new WorkspaceError("This workspace is read-only.");
+  if (restriction === "checkpoint_required") throw new WorkspaceError("The protected workspace requires a checkpoint journal.");
 }
 
 export function registerReadTool(
@@ -61,10 +61,10 @@ export function registerReadTool(
       const workspace = workspaces.getWorkspace(args.workspace_id);
       const paths = config.exposeAbsolutePaths ? [] : pathRedactions(config, { root: workspace.root, workspace_id: workspace.id });
       if (batch) {
-        if ((args.path === undefined) === (args.files === undefined)) throw new CodexProError("Provide exactly one of path or files.");
+        if ((args.path === undefined) === (args.files === undefined)) throw new WorkspaceError("Provide exactly one of path or files.");
         if (args.files !== undefined) {
           if (args.ranges || Object.keys(readViewFields).some(key => args[key] !== undefined)) {
-            throw new CodexProError("With files, put all line selections on the file entries.");
+            throw new WorkspaceError("With files, put all line selections on the file entries.");
           }
           return readBatchToolResult(config, guard, workspace, args.files, args.max_bytes,
             paths.length ? text => redactPathsInText(text, paths) : undefined);
@@ -126,7 +126,7 @@ export function registerFileMutationTools(
       const resolved = guard.resolve(workspace, args.path, { forWrite: true });
       assertWriteToolAllowed(config, resolved.relPath, workspace, checkpointStore);
       if (!args.expected_sha256 && await fsp.stat(resolved.absPath).then(() => true).catch(() => false)) {
-        throw new CodexProError("Overwriting an existing file requires expected_sha256 from read.");
+        throw new WorkspaceError("Overwriting an existing file requires expected_sha256 from read.");
       }
       const result = await writeTextFile(config, guard, workspace, args.path, String(args.content ?? ""), {
         createDirs: args.create_dirs !== false,
@@ -174,7 +174,7 @@ export function registerFileMutationTools(
       const multiple = args.edits !== undefined;
       if (multiple ? [args.old_text, args.new_text, args.replace_all, args.expected_replacements, args.start_line, args.end_line].some(value => value !== undefined)
         : args.old_text === undefined || args.new_text === undefined) {
-        throw new CodexProError("Provide either edits or both old_text and new_text, with single-replacement options only in the second form.");
+        throw new WorkspaceError("Provide either edits or both old_text and new_text, with single-replacement options only in the second form.");
       }
       const workspace = workspaces.getWorkspace(args.workspace_id);
       const resolved = guard.resolve(workspace, args.path, { forWrite: true });
@@ -218,7 +218,7 @@ export function registerFileMutationTools(
     async (args) => {
       if (args.changes !== undefined ? args.patch !== undefined || args.expected_sha256_by_path !== undefined
         : args.patch === undefined || args.expected_sha256_by_path === undefined) {
-        throw new CodexProError("Provide either changes or patch with expected_sha256_by_path.");
+        throw new WorkspaceError("Provide either changes or patch with expected_sha256_by_path.");
       }
       const workspace = workspaces.getWorkspace(args.workspace_id);
       const result = args.changes !== undefined

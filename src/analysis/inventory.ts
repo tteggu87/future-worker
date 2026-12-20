@@ -1,13 +1,13 @@
 import { createHash } from "node:crypto";
 import fsp from "node:fs/promises";
-import type { CodexProConfig } from "../config.js";
+import type { WorkspaceConfig } from "../config.js";
 import { listFiles, textScanByteLimit } from "../fsOps.js";
 import type { PathGuard, Workspace } from "../guard.js";
 import { classifyFileRole, classifyLanguage, isEntrypoint, isGeneratedFile } from "./classify.js";
 import { DEFAULT_ANALYSIS_LIMITS, type InventoryFile, type InventoryResult } from "./types.js";
 
 export async function inventoryWorkspace(
-  config: CodexProConfig, guard: PathGuard, workspace: Workspace, root = ".", includeIgnored = false
+  config: WorkspaceConfig, guard: PathGuard, workspace: Workspace, root = ".", includeIgnored = false
 ): Promise<InventoryResult> {
   const maxFiles = (config.analysisLimits ?? DEFAULT_ANALYSIS_LIMITS).maxInventoryFiles;
   const candidates = await listFiles(guard, workspace, {

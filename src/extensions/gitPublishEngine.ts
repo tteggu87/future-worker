@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileDigest, inspectFile, readFileImage } from "../fileImages.js";
 import { withFileWriteLocks } from "../fsOps.js";
-import { CodexProError, isSubpath, type Workspace } from "../guard.js";
+import { WorkspaceError, isSubpath, type Workspace } from "../guard.js";
 import { validGeminiSnapshotTarget } from "./geminiJobQueue.js";
 import { CODEX_TASK_JOB_ID, validateGitPublishTarget, type GitPublishSettings } from "./geminiCodexTasks.js";
 import { MAX_GEMINI_SNAPSHOT_FILE_BYTES } from "./geminiSnapshot.js";
@@ -29,8 +29,8 @@ export interface PublishAppliedGitJobOptions {
 }
 
 const hashPattern = /^[a-f0-9]{64}$/;
-const repoError = () => new CodexProError("Git publication requires a local, canonical Git checkout with a matching configured upstream.", "git_repository_error");
-const conflict = (message: string) => new CodexProError(message, "git_publish_conflict");
+const repoError = () => new WorkspaceError("Git publication requires a local, canonical Git checkout with a matching configured upstream.", "git_repository_error");
+const conflict = (message: string) => new WorkspaceError(message, "git_publish_conflict");
 const utf8 = (bytes: Buffer) => bytes.toString("utf8").trimEnd();
 
 async function ownedDirectory(directory: string) {
@@ -144,7 +144,7 @@ async function verifySourceRemote(git: PublishGit, common: string, target: GitPu
   const urls = await values("remote." + target.remote + ".url");
   const push = await values("remote." + target.remote + ".pushurl");
   if ((await values("extensions.refstorage")).some(value => value.toLowerCase() !== "files")) {
-    throw new CodexProError("Git publication requires the files ref backend.", "git_repository_error");
+    throw new WorkspaceError("Git publication requires the files ref backend.", "git_repository_error");
   }
   if (urls.length !== 1 || urls[0] !== target.url || push.length > 1 || (push.length === 1 && push[0] !== target.url)) {
     throw conflict("The configured repository remote differs from the operator's Git publication target.");
@@ -156,7 +156,7 @@ async function verifyLocalDestination(git: PublishGit, url: string) {
   const { bytes } = await git(["config", "--no-includes", "--null", "--file", config, "--name-only", "--list"]);
   const keys = bytes.toString("utf8").split("\0").filter(Boolean);
   const allowed = new Set(["core.repositoryformatversion", "core.filemode", "core.bare", "core.logallrefupdates", "core.ignorecase", "core.precomposeunicode", "extensions.objectformat"]);
-  if (keys.some(key => !allowed.has(key.toLowerCase()))) throw new CodexProError("Use a dedicated bare Git destination with standard storage configuration.", "git_repository_error");
+  if (keys.some(key => !allowed.has(key.toLowerCase()))) throw new WorkspaceError("Use a dedicated bare Git destination with standard storage configuration.", "git_repository_error");
   const bare = await git(["config", "--no-includes", "--file", config, "--bool", "core.bare"]);
   if (utf8(bare.bytes) !== "true") throw repoError();
 }

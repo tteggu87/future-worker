@@ -1,4 +1,4 @@
-import type { CodexProConfig } from "../config.js";
+import type { WorkspaceConfig } from "../config.js";
 import fsp from "node:fs/promises";
 import type { PathGuard, Workspace } from "../guard.js";
 import { redactSensitiveText } from "../redact.js";
@@ -10,7 +10,7 @@ import { inventoryWorkspace } from "./inventory.js";
 import { classifySearchIntent, emptySearchGroups, groupForFile, sortStructuredMatches } from "./rank.js";
 import { DEFAULT_ANALYSIS_LIMITS, type AnalysisSearchIntent, type StructuredSearchMatch, type StructuredSearchResult, type WorkspaceAnalysis } from "./types.js";
 
-function cacheKey(workspace: Workspace, scope: string, inventory: Awaited<ReturnType<typeof inventoryWorkspace>>, config: CodexProConfig): string {
+function cacheKey(workspace: Workspace, scope: string, inventory: Awaited<ReturnType<typeof inventoryWorkspace>>, config: WorkspaceConfig): string {
   return `${workspace.id}:${JSON.stringify([scope, inventory.fingerprint, inventory.coverage.truncated, config.analysisLimits ?? DEFAULT_ANALYSIS_LIMITS])}`;
 }
 
@@ -30,7 +30,7 @@ function areasFor(files: WorkspaceAnalysis["files"], scope: string): WorkspaceAn
 }
 
 export async function inspectWorkspace(
-  config: CodexProConfig, guard: PathGuard, workspace: Workspace, options: { path?: string; includeIgnored?: boolean } = {}
+  config: WorkspaceConfig, guard: PathGuard, workspace: Workspace, options: { path?: string; includeIgnored?: boolean } = {}
 ): Promise<WorkspaceAnalysis> {
   if (config.analysisEnabled === false) throw new Error("Repository analysis is disabled.");
   const limits = config.analysisLimits ?? DEFAULT_ANALYSIS_LIMITS;
@@ -80,7 +80,7 @@ export async function inspectWorkspace(
 }
 
 export async function searchWorkspaceStructured(
-  config: CodexProConfig,
+  config: WorkspaceConfig,
   guard: PathGuard,
   workspace: Workspace,
   options: { query: string; intent?: AnalysisSearchIntent; includeTests?: boolean; includeIgnored?: boolean; regex?: boolean; root?: string; maxResults?: number }

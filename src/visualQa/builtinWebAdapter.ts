@@ -4,7 +4,7 @@ import { connect, type Socket } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { CodexProError, isSubpath } from "../guard.js";
+import { WorkspaceError, isSubpath } from "../guard.js";
 import { beginVisualBrowserReceipt, launchVisualCommand, visualCleanupError, visualGroupOwnsPort, visualProcessEnvironment, type VisualProcess } from "./process.js";
 import { VISUAL_QUALITY, type BuiltinWebPreset, type VisualShotMetadata } from "./types.js";
 
@@ -32,7 +32,7 @@ async function loadPlaywrightChromium(): Promise<any> {
     if (!chromium) throw new Error("missing chromium export");
     return chromium;
   } catch {
-    throw new CodexProError(
+    throw new WorkspaceError(
       "Builtin browser Visual QA requires the optional 'playwright' package. Install it with: npm install playwright && npx playwright install chromium"
     );
   }
@@ -52,7 +52,7 @@ async function listen(server: Server): Promise<LocalServer> {
     });
   });
   const address = server.address();
-  if (!address || typeof address === "string") throw new CodexProError("Could not allocate a Visual QA loopback port.");
+  if (!address || typeof address === "string") throw new WorkspaceError("Could not allocate a Visual QA loopback port.");
   return {
     port: address.port,
     close: () => new Promise((resolve) => {
@@ -185,13 +185,13 @@ function restrictedProxy(port: number, signal: AbortSignal): Server {
 async function waitUntilReady(origin: string, readyPath: string, timeoutSec: number, child: VisualProcess,
   ownsPort: () => Promise<boolean>, signal: AbortSignal) {
   const target = new URL(readyPath, origin);
-  if (target.origin !== origin) throw new CodexProError("Visual QA readiness must use the managed local origin.");
+  if (target.origin !== origin) throw new WorkspaceError("Visual QA readiness must use the managed local origin.");
   const deadline = Date.now() + timeoutSec * 1_000;
   while (Date.now() < deadline) {
     signal.throwIfAborted();
     if (!child.isRunning()) {
       const { log } = await child.finished;
-      throw new CodexProError(`The Visual QA server exited before it was ready.${log ? "\n" + log : ""}`);
+      throw new WorkspaceError(`The Visual QA server exited before it was ready.${log ? "\n" + log : ""}`);
     }
     if (!(await ownsPort())) {
       await delay(100, undefined, { signal });
@@ -210,7 +210,7 @@ async function waitUntilReady(origin: string, readyPath: string, timeoutSec: num
     if (ready && child.isRunning() && await ownsPort()) return;
     await delay(100, undefined, { signal });
   }
-  throw new CodexProError("The approved Visual QA server did not take ownership of a ready loopback listener before its deadline.");
+  throw new WorkspaceError("The approved Visual QA server did not take ownership of a ready loopback listener before its deadline.");
 }
 
 async function startTarget({ config, cwd, signal, assertStaticPath, processStateDir }: {
@@ -224,7 +224,7 @@ async function startTarget({ config, cwd, signal, assertStaticPath, processState
     const canonicalCwd = await fs.realpath(cwd);
     const root = await fs.realpath(path.resolve(canonicalCwd, config.staticDir));
     if (!isSubpath(root, canonicalCwd) || !(await fs.stat(root)).isDirectory()) {
-      throw new CodexProError("Visual QA staticDir must be an existing directory inside the approved cwd.");
+      throw new WorkspaceError("Visual QA staticDir must be an existing directory inside the approved cwd.");
     }
     assertStaticPath?.(root);
     const handle: RequestListener = (req, res) => {
@@ -248,7 +248,7 @@ async function startTarget({ config, cwd, signal, assertStaticPath, processState
       close: () => child.stop(),
       checkOwnership: async () => {
         if (!child.isRunning() || !(await ownsPort())) {
-          throw new CodexProError("The managed Visual QA server lost ownership of its loopback listener.");
+          throw new WorkspaceError("The managed Visual QA server lost ownership of its loopback listener.");
         }
       }
     };
@@ -279,10 +279,10 @@ async function screenshot(browser: any, origin: string, route: BuiltinWebPreset[
     const page = await context.newPage();
     page.setDefaultTimeout(OPERATION_TIMEOUT_MS);
     const target = new URL(route.path, origin);
-    if (target.origin !== origin) throw new CodexProError("Visual QA route escaped the managed local origin.");
+    if (target.origin !== origin) throw new WorkspaceError("Visual QA route escaped the managed local origin.");
     const response = await page.goto(target.href, { waitUntil: "load" });
     if (!response?.ok() || new URL(page.url()).origin !== origin) {
-      throw new CodexProError(`Visual QA navigation failed for route "${route.id}" (${response?.status() ?? "no response"}).`);
+      throw new WorkspaceError(`Visual QA navigation failed for route "${route.id}" (${response?.status() ?? "no response"}).`);
     }
     if (route.waitForSelector) await page.locator(route.waitForSelector).first().waitFor();
     if (route.waitForNetworkIdle) await page.waitForLoadState("networkidle");
@@ -313,7 +313,7 @@ export async function captureBuiltinWeb({ preset, cwd, directory, shots, routeId
 }): Promise<{ metadata: Record<string, VisualShotMetadata> }> {
   signal.throwIfAborted();
   if (!(await fs.lstat(directory)).isDirectory() || (await fs.readdir(directory)).length) {
-    throw new CodexProError("Visual QA capture requires an empty staging directory.");
+    throw new WorkspaceError("Visual QA capture requires an empty staging directory.");
   }
   const chromium = await loadPlaywrightChromium();
   const target = await startTarget({ config: preset.server, cwd, signal, assertStaticPath, processStateDir });
@@ -337,7 +337,7 @@ export async function captureBuiltinWeb({ preset, cwd, directory, shots, routeId
           ]
         }).catch((error: unknown) => {
           if (error instanceof Error && error.message.includes("Executable doesn't exist")) {
-            throw new CodexProError("Playwright Chromium is unavailable. Install it with: npx playwright install chromium");
+            throw new WorkspaceError("Playwright Chromium is unavailable. Install it with: npx playwright install chromium");
           }
           throw error;
         });

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { CodexProError } from "../guard.js";
+import { WorkspaceError } from "../guard.js";
 import type { prepareTextPreviewSnapshot, ReadPreviewResult } from "../readPreview.js";
 
 export const readViewFields = {
@@ -22,12 +22,12 @@ export function validateView({ mode, line_count, around_line, start_line, end_li
   const bounds = start_line !== undefined || end_line !== undefined;
   if ([sample, bounds, around_line !== undefined, ranges].filter(Boolean).length > 1 ||
       (mode === "outline" && around_line !== undefined)) {
-    throw new CodexProError("Choose one selection: head/middle/tail/overview, around_line, start_line/end_line, or ranges.");
+    throw new WorkspaceError("Choose one selection: head/middle/tail/overview, around_line, start_line/end_line, or ranges.");
   }
   if (line_count !== undefined && !sample && around_line === undefined) {
-    throw new CodexProError("Use line_count with head, middle, tail, overview or around_line.");
+    throw new WorkspaceError("Use line_count with head, middle, tail, overview or around_line.");
   }
-  if (ranges?.some(r => r.end_line < r.start_line)) throw new CodexProError("Each end_line must be >= start_line.");
+  if (ranges?.some(r => r.end_line < r.start_line)) throw new WorkspaceError("Each end_line must be >= start_line.");
 }
 
 // Each window shares one validated, masked snapshot. Shrink leading context if
@@ -37,7 +37,7 @@ export function prepareReadView(snapshot: Snapshot, selection: Selection, maxByt
   const last = snapshot.lastContentLine;
   const center = Math.ceil(last / 2);
   function window(anchor: number, count: number, label: string): Window {
-    if (anchor > snapshot.metadata.totalLines) throw new CodexProError(`Line ${anchor} is past the end of the file.`);
+    if (anchor > snapshot.metadata.totalLines) throw new WorkspaceError(`Line ${anchor} is past the end of the file.`);
     const limit = Math.max(last, anchor);
     const start = Math.max(1, Math.min(anchor - Math.floor((count - 1) / 2), limit - count + 1));
     return { start, end: Math.min(limit, start + count - 1), anchor, label };
@@ -50,9 +50,9 @@ export function prepareReadView(snapshot: Snapshot, selection: Selection, maxByt
     }
   }
   if (ranges) {
-    if (mode === "outline") throw new CodexProError("For a single path, use outline with start_line/end_line.");
+    if (mode === "outline") throw new WorkspaceError("For a single path, use outline with start_line/end_line.");
     const windows = ranges.map(({ start_line: start, end_line: end }) => {
-      if (start > snapshot.metadata.totalLines) throw new CodexProError(`Range starts past line ${snapshot.metadata.totalLines}.`);
+      if (start > snapshot.metadata.totalLines) throw new WorkspaceError(`Range starts past line ${snapshot.metadata.totalLines}.`);
       return { start, end, anchor: start, label: "Range" };
     });
     return (bytes: number) => combine(snapshot, windows, bytes, render);

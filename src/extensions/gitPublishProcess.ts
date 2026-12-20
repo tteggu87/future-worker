@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { CodexProError } from "../guard.js";
+import { WorkspaceError } from "../guard.js";
 
 type ProcessOptions = {
   input?: Buffer;
@@ -40,12 +40,12 @@ export function isolatedGit(directory: string, env: NodeJS.ProcessEnv): PublishG
     });
     child.stderr.resume();
     child.stdin.on("error", () => {});
-    child.once("error", () => reject(new CodexProError("Could not start the installed Git executable.", "git_unavailable")));
+    child.once("error", () => reject(new WorkspaceError("Could not start the installed Git executable.", "git_unavailable")));
     child.once("close", code => {
       clearTimeout(timer);
       signal?.removeEventListener("abort", stop);
       if (stopped || code === null || !allowedCodes.includes(code)) {
-        reject(new CodexProError(network
+        reject(new WorkspaceError(network
           ? "Git transport did not confirm publication. Check the configured remote, credentials and branch state, then retry the same job."
           : "Git could not verify the repository, objects or reserved job branch.", network ? "git_transport_failed" : "git_repository_error"));
       } else resolve({ code, bytes: Buffer.concat(chunks) });

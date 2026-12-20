@@ -2,9 +2,9 @@ import { constants } from "node:fs";
 import fsp from "node:fs/promises";
 import { classifyLanguage } from "./analysis/classify.js";
 import { matchDeclaration } from "./analysis/extract.js";
-import { readScanLimit, type CodexProConfig } from "./config.js";
+import { readScanLimit, type WorkspaceConfig } from "./config.js";
 import { sha256, type ReadFileResult } from "./fsOps.js";
-import { CodexProError, displayPath, isSubpath, type PathGuard, type Workspace } from "./guard.js";
+import { WorkspaceError, displayPath, isSubpath, type PathGuard, type Workspace } from "./guard.js";
 import { redactSensitiveText } from "./redact.js";
 
 export const DEFAULT_PREVIEW_BYTES = 64 * 1024;
@@ -13,8 +13,8 @@ const DEFAULT_LINE_BYTES = 16 * 1024;
 type TruncationReason = "line_range" | "byte_budget" | "line_budget" | "response_budget";
 
 export interface ScanBudget { remaining: number }
-export class BatchScanBudgetExceeded extends CodexProError {}
-export class FileScanLimitExceeded extends CodexProError {}
+export class BatchScanBudgetExceeded extends WorkspaceError {}
+export class FileScanLimitExceeded extends WorkspaceError {}
 
 interface PreviewOptions {
   mode?: "lines" | "outline";
@@ -43,13 +43,13 @@ export async function readBoundedText(
 ): Promise<{ text: string; bytes: number }> {
   const canonical = await fsp.realpath(absPath);
   if (!isSubpath(canonical, workspace.root)) {
-    throw new CodexProError(`Path resolves outside workspace root: ${relPath}`);
+    throw new WorkspaceError(`Path resolves outside workspace root: ${relPath}`);
   }
   guard.assertNotBlocked(displayPath(canonical, workspace.root));
   const handle = await fsp.open(canonical, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0));
   try {
     const stat = await handle.stat();
-    if (!stat.isFile()) throw new CodexProError(`Not a file: ${relPath}`);
+    if (!stat.isFile()) throw new WorkspaceError(`Not a file: ${relPath}`);
     guard.assertSingleLinkFile(stat);
     if (stat.size > limit) {
       throw new FileScanLimitExceeded(`File is too large to scan (${stat.size} bytes). Limit: ${limit} bytes. Line ranges and max_bytes only limit the preview.`);
@@ -73,16 +73,16 @@ export async function readBoundedText(
         latest.mtimeMs !== stat.mtimeMs || latest.ctimeMs !== stat.ctimeMs ||
         latest.dev !== visible.dev || latest.ino !== visible.ino ||
         await fsp.realpath(absPath) !== canonical) {
-      throw new CodexProError(`File changed while it was read: ${relPath}. Read it again.`);
+      throw new WorkspaceError(`File changed while it was read: ${relPath}. Read it again.`);
     }
 
     const original = buffer.subarray(0, bytes);
-    if (original.includes(0)) throw new CodexProError("Refusing to read binary file.");
+    if (original.includes(0)) throw new WorkspaceError("Refusing to read binary file.");
     try {
       const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(original);
       return { text, bytes };
     } catch {
-      throw new CodexProError("Refusing to read invalid UTF-8 text.");
+      throw new WorkspaceError("Refusing to read invalid UTF-8 text.");
     }
   } finally {
     await handle.close();
@@ -166,7 +166,7 @@ type SnapshotOptions = Pick<PreviewOptions, "includeLineEnding" | "redactPaths">
 
 // Keep the guarded source and the redacted display lines stable across ranges and response sizing.
 export async function prepareTextPreviewSnapshot(
-  config: CodexProConfig,
+  config: WorkspaceConfig,
   guard: PathGuard,
   workspace: Workspace,
   filePath: string,
@@ -180,7 +180,7 @@ export async function prepareTextPreviewSnapshot(
   const masked = redactSensitiveText(input.text);
   const safe = options.redactPaths?.(masked) ?? masked;
   const safeLines = safe === input.text ? originalLines : indexLines(safe);
-  if (safeLines.length !== originalLines.length) throw new CodexProError("Cannot map masked lines to the source.");
+  if (safeLines.length !== originalLines.length) throw new WorkspaceError("Cannot map masked lines to the source.");
   const metadata: SnapshotMetadata = {
     path: resolved.relPath, totalLines: originalLines.length, bytes: input.bytes, sha256: sha256(input.text),
     ...(scanBudget || options.includeLineEnding ? { line_ending: classifyLineEndings(input.text) } : {})
@@ -202,7 +202,7 @@ export async function prepareTextPreviewSnapshot(
 }
 
 function preparePreviewRange(
-  config: CodexProConfig,
+  config: WorkspaceConfig,
   metadata: SnapshotMetadata,
   originalLines: IndexedLines,
   safeLines: IndexedLines,
@@ -214,7 +214,7 @@ function preparePreviewRange(
   const startLine = Math.max(1, Math.floor(options.startLine ?? 1));
   const requestedEnd = Math.min(totalLines, Math.floor(options.endLine ?? totalLines));
   if (requestedEnd < startLine) {
-    throw new CodexProError(`end_line (${requestedEnd}) must be >= start_line (${startLine}).`);
+    throw new WorkspaceError(`end_line (${requestedEnd}) must be >= start_line (${startLine}).`);
   }
 
   const outline = options.mode === "outline" ? getOutline(startLine, requestedEnd) : undefined;
@@ -280,7 +280,7 @@ function preparePreviewRange(
 }
 
 export async function prepareTextPreview(
-  config: CodexProConfig, guard: PathGuard, workspace: Workspace, filePath: string,
+  config: WorkspaceConfig, guard: PathGuard, workspace: Workspace, filePath: string,
   options: PreviewOptions, scanBudget?: ScanBudget
 ): Promise<(previewBytes: number) => ReadPreviewResult> {
   const snapshot = await prepareTextPreviewSnapshot(config, guard, workspace, filePath, options, scanBudget);
@@ -288,7 +288,7 @@ export async function prepareTextPreview(
 }
 
 export async function readTextPreview(
-  config: CodexProConfig, guard: PathGuard, workspace: Workspace, filePath: string, options: PreviewOptions = {}
+  config: WorkspaceConfig, guard: PathGuard, workspace: Workspace, filePath: string, options: PreviewOptions = {}
 ): Promise<ReadPreviewResult> {
   const preview = await prepareTextPreview(config, guard, workspace, filePath, options);
   return preview(options.maxBytes ?? DEFAULT_PREVIEW_BYTES);

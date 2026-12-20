@@ -5,7 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { acquireLease, GEMINI_JOB_ID, readGeminiPrivateFile } from "../extensions/geminiJobState.js";
 import { syncPrivateStateDirectory, taskStateDirectory, writePrivateStateFile } from "../extensions/tasksStore.js";
-import { CodexProError } from "../guard.js";
+import { WorkspaceError } from "../guard.js";
 import {
   connectVisualRcloneDrive, loadVisualDriveBinding, type ConnectVisualDrive,
   type VisualDriveBinding, type VisualDriveFile, type VisualDriveSink
@@ -74,18 +74,18 @@ export interface VisualPublisherOptions {
   connect?: ConnectVisualDrive;
 }
 
-export class VisualPublicationPending extends CodexProError {
+export class VisualPublicationPending extends WorkspaceError {
   constructor(message = "Visual Drive publication is awaiting recovery. The latest pointer may have been updated.") {
     super(message);
   }
 }
 
-function stateError(): CodexProError {
-  return new CodexProError("Visual Drive's private publication state is unavailable or inconsistent.");
+function stateError(): WorkspaceError {
+  return new WorkspaceError("Visual Drive's private publication state is unavailable or inconsistent.");
 }
 
-function conflict(): CodexProError {
-  return new CodexProError("Visual Drive publication conflicts with an existing folder or latest pointer.");
+function conflict(): WorkspaceError {
+  return new WorkspaceError("Visual Drive publication conflicts with an existing folder or latest pointer.");
 }
 
 function stagingPending(): VisualPublicationPending {
@@ -220,7 +220,7 @@ export class VisualPublisher {
     const projectId = await this.claimWorkspace(sink, binding, result.project, workspaceKey, workspace, signal);
     const suiteId = await sink.ensureFolder(projectId, result.suite, signal);
     const current = this.index(workspace).suites.find(entry => entry.suite === result.suite)?.runs ?? [];
-    if (current.length >= 256) throw new CodexProError("Visual Drive retention has too many pending runs to publish safely.");
+    if (current.length >= 256) throw new WorkspaceError("Visual Drive retention has too many pending runs to publish safely.");
     if (current.some(ref => ref.rootId !== binding.folderId || ref.suiteId !== suiteId)) throw conflict();
     const prior = expectedLatest(this.baseline(workspaceKey, result.suite)?.result);
     if (!matches(await sink.read(suiteId, "latest.json", signal), prior)) throw conflict();
@@ -483,7 +483,7 @@ export class VisualPublisher {
   }
 
   private async withLease<T>(directory: string, signal: AbortSignal, work: () => Promise<T>): Promise<T> {
-    const busy = new CodexProError("A Visual QA operation already owns the workspace publication lock.");
+    const busy = new WorkspaceError("A Visual QA operation already owns the workspace publication lock.");
     const timeout = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
     let release: (() => void) | undefined;
     while (!release) {

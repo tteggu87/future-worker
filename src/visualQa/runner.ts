@@ -5,12 +5,12 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
-import { DEFAULT_BLOCKED_GLOBS, type CodexProConfig } from "../config.js";
+import { DEFAULT_BLOCKED_GLOBS, type WorkspaceConfig } from "../config.js";
 import { GeminiJobQueue, GEMINI_JOB_ID, type GeminiHostJobProgress, type GeminiJobErrorReporter } from "../extensions/geminiJobQueue.js";
 import type { GeminiJobResult } from "../extensions/geminiJobState.js";
 import { taskStateDirectory, writePrivateStateFile } from "../extensions/tasksStore.js";
 import { readFileImage } from "../fileImages.js";
-import { CodexProError, displayPath, isSubpath, PathGuard, type Workspace } from "../guard.js";
+import { WorkspaceError, displayPath, isSubpath, PathGuard, type Workspace } from "../guard.js";
 import { codexProHome, profileIdForRoot, profilePathForRoot } from "../profileStore.js";
 import { loadVisualProfile } from "../validationPresets.js";
 import { captureBuiltinWeb } from "./builtinWebAdapter.js";
@@ -59,7 +59,7 @@ function externalJob<Job extends { job_id: string }>(job: Job) {
 
 function internalJobId(id: string): string {
   const raw = id.slice("visual_".length);
-  if (!VISUAL_JOB_ID.test(id) || !GEMINI_JOB_ID.test(raw)) throw new CodexProError("Invalid Visual QA job ID.");
+  if (!VISUAL_JOB_ID.test(id) || !GEMINI_JOB_ID.test(raw)) throw new WorkspaceError("Invalid Visual QA job ID.");
   return raw;
 }
 
@@ -70,17 +70,17 @@ function containsPath(parent: string, child: string): boolean {
 
 function approvedSelection(preset: VisualPreset, shots?: string[], routes?: string[]) {
   const unique = (items?: string[]) => !items || new Set(items).size === items.length;
-  if (!unique(shots) || !unique(routes)) throw new CodexProError("Visual QA selectors must be distinct.");
+  if (!unique(shots) || !unique(routes)) throw new WorkspaceError("Visual QA selectors must be distinct.");
   if (preset.adapter === "command") {
     if (routes || shots?.some(id => !preset.allowedShots.includes(id))) {
-      throw new CodexProError("Use shot IDs approved for this command preset.");
+      throw new WorkspaceError("Use shot IDs approved for this command preset.");
     }
     return { shots: [...(shots ?? preset.allowedShots)].sort() };
   }
   const selectedRoutes = preset.routes.filter(route => !routes || routes.includes(route.id));
-  if (routes && selectedRoutes.length !== routes.length) throw new CodexProError("Use route IDs approved for this browser preset.");
+  if (routes && selectedRoutes.length !== routes.length) throw new WorkspaceError("Use route IDs approved for this browser preset.");
   const allowed = selectedRoutes.flatMap(({ id }) => preset.viewports.map(({ name }) => `${id}-${name}`));
-  if (shots?.some(id => !allowed.includes(id))) throw new CodexProError("Use shot IDs in the selected browser routes and viewports.");
+  if (shots?.some(id => !allowed.includes(id))) throw new WorkspaceError("Use shot IDs in the selected browser routes and viewports.");
   return { shots: [...(shots ?? allowed)].sort(), routes: selectedRoutes.map(route => route.id) };
 }
 
@@ -94,7 +94,7 @@ function runtimeAudit(assets: VisualAsset[]): VisualResult["runtimeAudit"] {
   };
 }
 
-async function gitCommit(config: CodexProConfig, root: string, directory: string, signal: AbortSignal): Promise<string | null> {
+async function gitCommit(config: WorkspaceConfig, root: string, directory: string, signal: AbortSignal): Promise<string | null> {
   try {
     const git = await resolveVisualExecutable(config.gitExecutable ?? "git", root);
     const { stdout } = await execute(git, ["-C", root, "rev-parse", "--verify", "HEAD"], {
@@ -154,16 +154,16 @@ export class VisualQa {
   private readonly generatedGuard: PathGuard;
   private readonly roots: readonly string[];
 
-  constructor(private readonly config: CodexProConfig, recordError?: GeminiJobErrorReporter, options?: { connect?: ConnectVisualDrive }) {
+  constructor(private readonly config: WorkspaceConfig, recordError?: GeminiJobErrorReporter, options?: { connect?: ConnectVisualDrive }) {
     this.roots = config.visualQaRoots ?? [];
     if (!this.roots.length || !this.roots.every(root => config.allowedRoots.includes(root) &&
         config.geminiWritableRoots?.includes(root) && fs.realpathSync.native(root) === root &&
         !config.allowedRoots.some(other => other !== root && isSubpath(other, root)))) {
-      throw new CodexProError("Visual QA needs explicitly enabled, writable workspace roots.");
+      throw new WorkspaceError("Visual QA needs explicitly enabled, writable workspace roots.");
     }
     const configuredHome = codexProHome();
     if (config.allowedRoots.some(root => containsPath(root, configuredHome) || containsPath(configuredHome, root))) {
-      throw new CodexProError("Visual QA state must be outside registered workspaces.");
+      throw new WorkspaceError("Visual QA state must be outside registered workspaces.");
     }
     if (!fs.existsSync(configuredHome)) {
       fs.mkdirSync(configuredHome, { recursive: true, mode: 0o700 });
@@ -173,7 +173,7 @@ export class VisualQa {
     const posix = typeof process.getuid === "function";
     if (!homeStat.isDirectory() || (posix && (homeStat.uid !== process.getuid!() || (homeStat.mode & 0o077))) ||
         config.allowedRoots.some(root => containsPath(root, home) || containsPath(home, root))) {
-      throw new CodexProError("Visual QA requires a private operator directory outside registered workspaces.");
+      throw new WorkspaceError("Visual QA requires a private operator directory outside registered workspaces.");
     }
     const state = taskStateDirectory(path.join(home, "visual-qa"), config.allowedRoots);
     this.buildState = taskStateDirectory(path.join(state, "builds"), config.allowedRoots);
@@ -196,7 +196,7 @@ export class VisualQa {
         try {
           return { status: "succeeded", visualResult: await this.run(request, jobDir, signal, workspace, progress) };
         } catch (error) {
-          if (error instanceof CodexProError && error.failureKind === VISUAL_CLEANUP_UNCONFIRMED) {
+          if (error instanceof WorkspaceError && error.failureKind === VISUAL_CLEANUP_UNCONFIRMED) {
             return { status: signal.aborted ? "cancelled" : "failed", cleanup_failed: true, message: error.message };
           }
           throw error;
@@ -233,7 +233,7 @@ export class VisualQa {
       if (root === workspace.root) continue;
       let other;
       try { other = loadVisualProfile(this.config, root); } catch { continue; }
-      if (other.visualAlias === profile.visualAlias) throw new CodexProError("Visual QA aliases must be unique across approved workspaces.");
+      if (other.visualAlias === profile.visualAlias) throw new WorkspaceError("Visual QA aliases must be unique across approved workspaces.");
     }
     return profile;
   }
@@ -247,7 +247,7 @@ export class VisualQa {
   submit(workspace: Workspace, input: VisualQaOptions) {
     const profile = this.profile(workspace);
     const preset = Object.hasOwn(profile.visualPresets, input.preset) ? profile.visualPresets[input.preset] : undefined;
-    if (!preset) throw new CodexProError("Use an operator-approved Visual QA preset for this workspace.");
+    if (!preset) throw new WorkspaceError("Use an operator-approved Visual QA preset for this workspace.");
     const selection = approvedSelection(preset, input.shots, input.routes);
     const request = { ...selection, preset, presetId: input.preset, alias: profile.visualAlias,
       forceBuild: input.force_build === true, publish: input.publish !== false };
@@ -273,7 +273,7 @@ export class VisualQa {
   private async build(request: VisualRequest, workspace: Workspace, cwd: string, jobDir: string, key: string, signal: AbortSignal) {
     const { build } = request.preset;
     if (!build) {
-      if (request.forceBuild) throw new CodexProError("This Visual QA preset has no build command.");
+      if (request.forceBuild) throw new WorkspaceError("This Visual QA preset has no build command.");
       return false;
     }
     const executable = await resolveVisualExecutable(build.cmd[0]!, cwd);
@@ -308,11 +308,11 @@ export class VisualQa {
       const approved = this.profile(workspace);
       const current = Object.hasOwn(approved.visualPresets, request.presetId) && approved.visualPresets[request.presetId];
       if (approved.visualAlias !== alias || JSON.stringify(current) !== JSON.stringify(preset)) {
-        throw new CodexProError("Visual QA approval changed after submission. Submit a new job.");
+        throw new WorkspaceError("Visual QA approval changed after submission. Submit a new job.");
       }
       const { absPath: cwd } = this.guard.resolve(workspace, preset.cwd);
       if (await fsp.realpath(cwd) !== cwd || !(await fsp.stat(cwd)).isDirectory()) {
-        throw new CodexProError("Visual QA requires a real workspace working directory.");
+        throw new WorkspaceError("Visual QA requires a real workspace working directory.");
       }
       if (request.publish) await this.publisher.recoverWorkspace(workspaceKey, signal);
       signal.throwIfAborted();
@@ -325,7 +325,7 @@ export class VisualQa {
         ? await captureCommand({ preset, cwd, directory, shots, signal, processStateDir: jobDir })
         : await captureBuiltinWeb({ preset, cwd, directory, shots, routeIds: routes, signal, processStateDir: jobDir,
           assertStaticPath: filename => {
-            if (!isSubpath(filename, workspace.root)) throw new CodexProError("Static path leaves the workspace.");
+            if (!isSubpath(filename, workspace.root)) throw new WorkspaceError("Static path leaves the workspace.");
             const relative = displayPath(filename, workspace.root);
             this.generatedGuard.resolve(workspace, relative);
           } });

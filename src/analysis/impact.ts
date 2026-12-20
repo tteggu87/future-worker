@@ -2,7 +2,7 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { textScanByteLimit } from "../fsOps.js";
 import { readBoundedText } from "../readPreview.js";
-import type { CodexProConfig } from "../config.js";
+import type { WorkspaceConfig } from "../config.js";
 import type { PathGuard, Workspace } from "../guard.js";
 import { detectRiskSignals } from "./classify.js";
 import { inspectWorkspace } from "./index.js";
@@ -50,7 +50,7 @@ function packageCommand(runner: PackageRunner, script: string): string {
   return `${runner} run ${script}`;
 }
 
-async function packageRecommendations(config: CodexProConfig, guard: PathGuard, workspace: Workspace): Promise<AnalysisCommandRecommendation[]> {
+async function packageRecommendations(config: WorkspaceConfig, guard: PathGuard, workspace: Workspace): Promise<AnalysisCommandRecommendation[]> {
   try {
     const resolved = guard.resolve(workspace, "package.json");
     const text = config.geminiProfile
@@ -98,7 +98,7 @@ async function nativeRecommendations(guard: PathGuard, workspace: Workspace): Pr
 }
 
 export async function reviewWorkspaceChanges(
-  config: CodexProConfig,
+  config: WorkspaceConfig,
   guard: PathGuard,
   workspace: Workspace,
   options: { changedPaths: string[] }
