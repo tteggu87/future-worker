@@ -113,6 +113,7 @@ export interface WorkspaceToolOptions {
   mutationWorkspaceId: WorkspaceIdSchema;
   imagesEnabled: boolean;
   publishedSkills?: PublishedSkills;
+  getPublishedSkills?: () => PublishedSkills;
   checkpointStore?: CheckpointJournal;
   visualQaAvailable?: (workspace: Workspace) => boolean;
   debateCapability?: (workspace: Workspace) => { enabled: boolean; available: boolean };
@@ -124,8 +125,9 @@ export interface WorkspaceToolOptions {
 export function registerWorkspaceTools(
   register: RegisterTool, { config, guard, workspaces }: WorkspaceToolContext, options: WorkspaceToolOptions
 ): void {
-  const { projects, readWorkspaceId, mutationWorkspaceId, imagesEnabled, publishedSkills, checkpointStore,
+  const { projects, readWorkspaceId, mutationWorkspaceId, imagesEnabled, publishedSkills, getPublishedSkills, checkpointStore,
     visualQaAvailable, debateCapability, codexTaskCapability, validationCapability, hasTool } = options;
+  const resolveSkills = (): PublishedSkills | undefined => getPublishedSkills ? getPublishedSkills() : publishedSkills;
 
   async function workspaceCapabilities(workspace: Workspace) {
     const denied = workspaceWriteRestriction(config, workspace, checkpointStore);
@@ -144,7 +146,7 @@ export function registerWorkspaceTools(
       ? { enabled: true, available: hasTool("run_visual_qa") && visualQaAvailable(workspace) }
       : undefined;
     const skills = config.skillCatalogFile
-      ? publishedSkills?.forWorkspace(workspace).summaries().map(({ name }) => name) ?? []
+      ? resolveSkills()?.forWorkspace(workspace).summaries().map(({ name }) => name) ?? []
       : undefined;
     return {
       write: { enabled: writeEnabled, available: writeAvailable, ...(denied ? { reason: denied } : {}) },
@@ -283,7 +285,7 @@ export function registerWorkspaceTools(
       treeText = tree.text;
       sections.push(`## Files\n\n${treeText}`);
     }
-    const skills = args.include_skills ? publishedSkills?.forWorkspace(workspace).summaries() ?? [] : undefined;
+    const skills = args.include_skills ? resolveSkills()?.forScope(workspace).summaries() ?? [] : undefined;
     if (skills?.length) {
       sections.push(`## Published skills\n\n${skills.map(s => `- ${s.name}: ${s.description}`).join("\n")}`);
     }
@@ -318,7 +320,7 @@ export function registerWorkspaceTools(
     const tree = await repoTree(config, guard, workspace, {
       path: ".", maxDepth: limitInt(args.max_depth, 3, 1, 8), maxEntries: limitInt(args.max_files, 500, 1, 3000), includeHidden: false
     });
-    const skills = args.include_skills ? publishedSkills?.forWorkspace(workspace).summaries() ?? [] : [];
+    const skills = args.include_skills ? resolveSkills()?.forScope(workspace).summaries() ?? [] : [];
     return textResult([tree.text, ...skills.map(({ name }) => name)].join("\n"), {
       workspace_id: workspace.id, tree: tree.text, skills
     });
@@ -449,31 +451,50 @@ export function registerWorkspaceTools(
     return textResult(result.text, structured);
   });
 
-  if (config.skillCatalogFile && publishedSkills) {
+  if ((config.skillCatalogFile || config.skillsDir) && (getPublishedSkills || publishedSkills)) {
     register("load_skill", {
-      title: "Load Published Skill",
-      description: "List published skills in the named workspace, or read a skill or supporting file by exact name.",
+      title: "Load Skill",
+      description: "List available skills or load a skill and its supporting files by name when explicitly requested. Omit workspace_id for global skills.",
       inputSchema: {
-        workspace_id: mutationWorkspaceId,
-        name: z.string().optional().describe("Exact published skill name. Omit to list published skills."),
+        workspace_id: z.string().min(1).optional().describe("Optional workspace ID from list_workspaces. Omit for global skills."),
+        name: z.string().min(1).max(128).optional().describe("Skill name (exact or partial). Omit to list available skills."),
         subpath: z.string().min(1).max(512).optional().describe("Exact relative supporting file path. Defaults to SKILL.md."),
-        list_files: z.boolean().optional().describe("Include the published skill file manifest."),
+        list_files: z.boolean().optional().describe("Include the skill supporting file manifest."),
         max_bytes: z.number().int().min(1000).max(100_000).optional().describe("Maximum bytes to return. Default: 40000.")
       },
       annotations: READ_ONLY_ANNOTATIONS
     }, (args) => {
-      const workspace = workspaces.getWorkspace(args.workspace_id);
+      const workspace = args.workspace_id !== undefined
+        ? workspaces.getWorkspace(args.workspace_id)
+        : !workspaces.requiresWorkspaceId()
+          ? workspaces.getWorkspace(undefined)
+          : undefined;
+      const skills = resolveSkills()!;
       if (!args.name) {
-        const list = publishedSkills.forWorkspace(workspace).summaries();
-        return textResult(list.map(s => `- ${s.name}: ${s.description}`).join("\n") || "No published skills in this workspace.", {
-          workspace_id: workspace.id, skills: list
-        });
+        const list = skills.forScope(workspace).summaries();
+        return textResult(
+          list.map(s => `- ${s.name} [${s.scope}]: ${s.description}`).join("\n") || "No skills available.",
+          { ...(workspace ? { workspace_id: workspace.id } : {}), skills: list }
+        );
       }
-      const loaded = publishedSkills.load(workspace, {
+      const loaded = skills.load(workspace, {
         name: args.name, subpath: args.subpath, listFiles: args.list_files, maxBytes: limitInt(args.max_bytes, 40_000, 1000, 100_000)
       });
+      const fuzzyHeader = loaded.match_kind === "fuzzy"
+        ? `[Resolved "${loaded.requested_name}" -> "${loaded.skill.name}" (${loaded.skill.source})]\n\n`
+        : "";
       const filesText = loaded.files ? supportingFilesText(loaded.files) : "";
-      return textResult(`${loaded.text}${filesText}`, { workspace_id: workspace.id, ...loaded });
+      const bashIsFull = hasTool("bash") && (
+        config.bashMode === "full" ||
+        (workspace ? workspaceAllowsFullGeminiBash(config, workspace) : Boolean(config.geminiBashFullRoots?.length))
+      );
+      const scriptsHint = loaded.skill.source === "global" && loaded.skill.has_scripts && bashIsFull
+        ? `\n\nSkill scripts root: "$FW_SKILLS_DIR/${loaded.skill.directory}"`
+        : "";
+      return textResult(`${fuzzyHeader}${loaded.text}${filesText}${scriptsHint}`, {
+        ...(workspace ? { workspace_id: workspace.id } : {}),
+        ...loaded
+      });
     });
   }
 }

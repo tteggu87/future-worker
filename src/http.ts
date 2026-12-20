@@ -11,7 +11,7 @@ import { GeminiCodexTasks } from "./extensions/geminiCodexTasks.js";
 import { GeminiJobs } from "./extensions/geminiJobs.js";
 import { sharedGeminiBlockedGlobs } from "./guard.js";
 import { createFutureWorkerServer } from "./mcp.js";
-import { loadPublishedSkills } from "./extensions/skillsCatalog.js";
+import { loadPublishedSkills, resolveSkillsDir } from "./extensions/skillsCatalog.js";
 import { createVisualQa, type VisualQaOptions } from "./visualQa.js";
 import { VisualQa } from "./visualQa/runner.js";
 
@@ -61,6 +61,7 @@ export async function startBackend({
     ? (options.writableRoots?.length ? [...options.writableRoots] : allowedRoots)
     : [];
 
+  const resolvedSkillsDir = options.skillsDir ? resolveSkillsDir(options.skillsDir, allowedRoots) : undefined;
   const contextDir = ".ai-bridge";
   const sharedConfig: WorkspaceConfig = {
     defaultRoot: options.root,
@@ -75,6 +76,8 @@ export async function startBackend({
     geminiProfile: true,
     geminiWritableRoots: writableRoots,
     visualQaRoots: visualQaFull ? (options.visualQaRoots?.length ? [...options.visualQaRoots] : writableRoots) : undefined,
+    skillCatalogFile: options.skillCatalogFile,
+    skillsDir: resolvedSkillsDir,
     imageViewer: options.images,
     writeMode: options.write ? "workspace" : "off",
     bashMode: effectiveBashMode,
@@ -88,8 +91,10 @@ export async function startBackend({
     maxWriteBytes: 1_000_000
   };
 
-  // Validate root-dependent entries before accepting a new workspace list.
-  if (options.skillCatalogFile) loadPublishedSkills({ ...sharedConfig, skillCatalogFile: options.skillCatalogFile });
+  // Validate root-dependent entries and global skills directory before accepting a new workspace list.
+  if (options.skillCatalogFile || options.skillsDir) {
+    loadPublishedSkills(sharedConfig);
+  }
 
   const visualQa = visualQaConfig ? createVisualQa({ config: visualQaConfig, workspace: options.root }) : undefined;
   let visualQaRunner: VisualQa | undefined;
@@ -159,7 +164,8 @@ export async function startBackend({
         bash_mode: effectiveBashMode,
         images: options.images,
         checkpoints: Boolean(options.checkpoints?.length || options.checkpointStore),
-        skills: Boolean(options.skillCatalogFile),
+        skills: Boolean(options.skillCatalogFile || options.skillsDir),
+        skills_dir: Boolean(options.skillsDir),
         visual_qa: Boolean(visualQa || visualQaRunner),
         visual_qa_engine: visualQaRunner ? "full" : visualQa ? "legacy" : "off",
         codex_debate: Boolean(codexDebate),
@@ -193,9 +199,10 @@ export async function startBackend({
   app.post("/mcp", express.json({ limit: "2mb", inflate: false }), async (req, res) => {
     diagnostics.record("mcp", "request");
     const request = new AbortController();
-    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     const mcp = createFutureWorkerServer({
       ...options,
+      skillsDir: resolvedSkillsDir,
       visualQa,
       visualQaRunner,
       codexDebate,
@@ -232,7 +239,7 @@ export async function startBackend({
     rpcError(res, 500, -32603, "Internal server error");
   });
 
-  const listener = createServer({ headersTimeout: 10_000, requestTimeout: 135_000 }, app);
+  const listener = createServer({ keepAliveTimeout: 70_000, headersTimeout: 75_000, requestTimeout: 135_000 }, app);
   listener.listen(0, "127.0.0.1");
   try {
     await once(listener, "listening");

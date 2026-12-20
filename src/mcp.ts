@@ -47,6 +47,7 @@ export interface ServerOptions {
   checkpointRestoreRoots?: readonly string[];
   checkpointStore?: CheckpointJournal;
   skillCatalogFile?: string;
+  skillsDir?: string;
   workspaceRegistry?: WorkspaceRegistry;
   requestSignal?: AbortSignal;
   recordBashTermination?: BashTerminationObserver;
@@ -108,6 +109,7 @@ export function createFutureWorkerServer(options: ServerOptions): McpServer {
     visualQaRoots: options.visualQaRoots,
     checkpoints: options.checkpoints,
     skillCatalogFile: options.skillCatalogFile,
+    skillsDir: options.skillsDir,
     geminiExecution: Boolean(options.vmJobs),
     geminiCommand: Boolean(options.vmJobs && options.allowGuestCommand),
     geminiCodexDebate: Boolean(options.codexDebate),
@@ -135,7 +137,9 @@ export function createFutureWorkerServer(options: ServerOptions): McpServer {
   const workspaces = new WorkspaceManager(config, options.workspaceRegistry);
   const paths = pathRedactions(config);
   const checkpointStore = options.checkpointStore ?? createWorkspaceCheckpoints(config, guard);
-  const publishedSkills = config.skillCatalogFile ? loadPublishedSkills(config) : undefined;
+  const getPublishedSkills = (config.skillCatalogFile || config.skillsDir)
+    ? () => loadPublishedSkills(config)
+    : undefined;
   const projects = workspaceProjects(config.allowedRoots, config.workspaceCatalog);
 
   const server = new McpServer({ name: "Future Worker", version: metadata.version }, {
@@ -147,17 +151,18 @@ export function createFutureWorkerServer(options: ServerOptions): McpServer {
     ].join(" ")
   });
 
+  const ignorePathCase = process.platform === "win32";
   function sanitizeResult(res: any, toolName: string): CallToolResult {
     if (!res || typeof res !== "object") return res;
     if (Array.isArray(res.content)) {
       res.content = res.content.map((item: any) =>
         item?.type === "text" && typeof item.text === "string"
-          ? { ...item, text: redactSensitiveText(redactPathsInText(item.text, paths)) }
+          ? { ...item, text: redactSensitiveText(redactPathsInText(item.text, paths, ignorePathCase)) }
           : item
       );
     }
     if (res.structuredContent && typeof res.structuredContent === "object") {
-      res.structuredContent = redactStructured(redactPathsDeep(res.structuredContent, paths));
+      res.structuredContent = redactStructured(redactPathsDeep(res.structuredContent, paths, ignorePathCase));
     }
     if (toolName === "read" && Array.isArray(res.structuredContent?.files)) {
       boundTaggedBatchRead(res);
@@ -315,7 +320,7 @@ export function createFutureWorkerServer(options: ServerOptions): McpServer {
     readWorkspaceId: workspaceIdSchema,
     mutationWorkspaceId: workspaceIdSchema,
     imagesEnabled: options.images,
-    publishedSkills,
+    getPublishedSkills,
     checkpointStore,
     visualQaAvailable: visualQaRunner
       ? (ws) => visualQaRunner.available(ws)

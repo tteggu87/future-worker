@@ -31,7 +31,7 @@ export function acquireServerLease(state) {
   }
 }
 
-function fixedSettings({ root, roots, requireWorkspaceId, ...settings }) {
+function fixedSettings({ root, roots, requireWorkspaceId, skillsConfig, skillsDir, ...settings }) {
   return settings;
 }
 

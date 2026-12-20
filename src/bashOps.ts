@@ -45,6 +45,20 @@ const SAFE_ALLOWED_PREFIXES = [
   "npm --version",
   "npx --version",
   "rg --version",
+  "codegraph --version",
+  "codegraph status",
+  "codegraph query",
+  "codegraph explore",
+  "codegraph context",
+  "codegraph node",
+  "codegraph callers",
+  "codegraph callees",
+  "codegraph impact",
+  "codegraph implementations",
+  "codegraph affected",
+  "codegraph cycles",
+  "codegraph files",
+  "codegraph sync",
   "command -v",
   "npm test",
   "npm run test",
@@ -135,7 +149,8 @@ const SAFE_DIAGNOSTIC_COMMANDS = new Set([
   "npm --version",
   "npx --version",
   "git --version",
-  "rg --version"
+  "rg --version",
+  "codegraph --version"
 ]);
 
 const GEMINI_DIAGNOSTICS = new Map([
@@ -271,10 +286,14 @@ export function makeRestrictedBashEnv(
   config: WorkspaceConfig,
   env: NodeJS.ProcessEnv = process.env
 ): NodeJS.ProcessEnv {
+  const skillsEnv = config.skillsDir ? { FW_SKILLS_DIR: config.skillsDir } : undefined;
   if (config.inheritEnv && !config.geminiProfile) {
-    return { ...env, NO_COLOR: "1", CI: env.CI ?? "1" };
+    return { ...env, NO_COLOR: "1", CI: env.CI ?? "1", ...skillsEnv };
   }
-  return restrictedBashEnvironment(env, process.platform === "win32", isUsableAbsoluteDir, resolveUsableHomeDir(env), os.tmpdir());
+  return {
+    ...restrictedBashEnvironment(env, process.platform === "win32", isUsableAbsoluteDir, resolveUsableHomeDir(env), os.tmpdir()),
+    ...skillsEnv
+  };
 }
 
 export function isExpandedGeminiBash(config: WorkspaceConfig): boolean {
@@ -745,6 +764,7 @@ export async function runBash(
     try {
       invocation = await resolveExpandedWindowsBash(config, preparationSignal);
       env = await makeExpandedWindowsBashEnv(preparationSignal);
+      if (config.skillsDir) env = { ...env, FW_SKILLS_DIR: config.skillsDir };
     } catch (error) {
       if (request?.aborted) throw new WorkspaceError("Bash request was cancelled before execution.");
       if (preparationDeadline.aborted) throw new WorkspaceError("Native Bash preparation timed out.");

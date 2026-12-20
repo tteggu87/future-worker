@@ -46,6 +46,7 @@ export interface WorkspaceConfig {
   geminiWaitMaxMs?: number;
   visualQaRoots?: readonly string[];
   skillCatalogFile?: string;
+  skillsDir?: string;
   checkpoint?: CheckpointConfig;
   checkpoints?: readonly CheckpointConfig[];
   geminiExecution?: boolean;

@@ -15,11 +15,11 @@ const usage = `Future Worker
 
 Usage:
   future-worker visual-qa-init [--config-dir PATH]
-  future-worker setup [--update-workspaces] [--state-dir PATH] [--visual-qa-config PATH] [--visual-qa-full]
+  future-worker setup [--update-workspaces] [--state-dir PATH] [--skills-dir PATH] [--visual-qa-config PATH] [--visual-qa-full]
   future-worker serve --workspace PATH [--workspace PATH ...] (--tailscale | --origin https://host)
     [--funnel-port 443|8443|10000] [--state-dir PATH] [--port PORT]
     [--update-workspaces] [--write] [--bash-safe | --bash-full] [--images]
-    [--checkpoint-dir PATH] [--skills-config PATH] [--diagnostics-log PATH]
+    [--checkpoint-dir PATH] [--skills-dir PATH] [--skills-config PATH] [--diagnostics-log PATH]
     [--visual-qa-config PATH | --visual-qa-full]
     [--codex-debate-config PATH] [--codex-task-config PATH] [--execution-config PATH] [--allow-guest-command]
   future-worker enroll (--tailscale | --origin https://host) --redirect-uri URL
@@ -226,6 +226,38 @@ async function startRuntime({ values, signal }) {
   const diagnosticsPath = values['diagnostics-log']
     ? assertSeparatePrivatePath(values['diagnostics-log'], 'The diagnostics log path', [...roots, stateDir])
     : undefined;
+  let skillsDir;
+  if (values['skills-dir']) {
+    const raw = values['skills-dir'];
+    const expanded = raw === '~'
+      ? homedir()
+      : raw.startsWith('~/') || (process.platform === 'win32' && raw.startsWith('~\\'))
+        ? path.join(homedir(), raw.slice(2))
+        : raw;
+    const absolute = path.resolve(expanded);
+    let stat;
+    try {
+      stat = fs.lstatSync(absolute);
+    } catch {
+      throw new Error('The skills directory does not exist.');
+    }
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      throw new Error('The skills directory must be a real directory.');
+    }
+    skillsDir = directory(absolute);
+    if (skillsDir === path.parse(skillsDir).root || includesPath(skillsDir, homeReal) ||
+        (process.platform === 'win32' && !/^[a-z]:\\.+/i.test(skillsDir))) {
+      throw new Error('Choose a dedicated skills directory instead of a filesystem root or home directory.');
+    }
+    if (includesPath(stateDir, skillsDir) || includesPath(skillsDir, stateDir)) {
+      throw new Error('The skills directory must be separate from OAuth state.');
+    }
+    for (const root of roots) {
+      if (includesPath(root, skillsDir) || includesPath(skillsDir, root)) {
+        throw new Error('The skills directory must be separate from registered workspaces.');
+      }
+    }
+  }
   const allowGuestCommand = Boolean(values['allow-guest-command']);
   if (allowGuestCommand && !values['execution-config']) {
     throw new Error('--allow-guest-command requires --execution-config.');
@@ -241,7 +273,6 @@ async function startRuntime({ values, signal }) {
     ...(bashMode === 'safe' && { bashSafe: true }),
     images,
     ...(checkpointBase && { checkpointDir: checkpointBase }),
-    ...(values['skills-config'] && { skillsConfig: digestPrivateFile(values['skills-config']) }),
     ...(visualQa && { visualQa: visualQa.digest }),
     ...(visualQaFull && { visualQaFull: true }),
     ...(values['codex-debate-config'] && { codexDebate: digestPrivateFile(values['codex-debate-config']) }),
@@ -269,6 +300,7 @@ async function startRuntime({ values, signal }) {
       images,
       checkpoints,
       skillCatalogFile: values['skills-config'],
+      skillsDir,
       diagnosticsPath,
       visualQaConfig: visualQa?.config,
       visualQaFull,
@@ -280,7 +312,7 @@ async function startRuntime({ values, signal }) {
     });
     gateway = createGeminiGateway({ origin, stateDir, upstreamPort: backend.port, upstreamToken: backend.token, privateState });
     let ready = false;
-    listener = createServer({ headersTimeout: 10_000, requestTimeout: 135_000 }, (req, res) => {
+    listener = createServer({ keepAliveTimeout: 70_000, headersTimeout: 75_000, requestTimeout: 135_000 }, (req, res) => {
       if (!ready) return res.writeHead(503, { 'Retry-After': '1' }).end();
       gateway.app(req, res);
     });
@@ -339,7 +371,13 @@ async function enroll({ origin, stateDir, redirectUri, privateState: openedState
 function parseOptions(command, args) {
   if (command === 'visual-qa-init') return parseArgs({ args, options: { 'config-dir': { type: 'string' } } }).values;
   const state = { 'state-dir': { type: 'string' } };
-  const visual = { 'update-workspaces': { type: 'boolean' }, 'visual-qa-config': { type: 'string' }, 'visual-qa-full': { type: 'boolean' } };
+  const visual = {
+    'update-workspaces': { type: 'boolean' },
+    'skills-dir': { type: 'string' },
+    'skills-config': { type: 'string' },
+    'visual-qa-config': { type: 'string' },
+    'visual-qa-full': { type: 'boolean' }
+  };
   const common = { ...state, origin: { type: 'string' }, tailscale: { type: 'boolean' }, 'funnel-port': { type: 'string' } };
   const options = command === 'serve' ? {
     ...common, ...visual,
@@ -350,7 +388,6 @@ function parseOptions(command, args) {
     'bash-full': { type: 'boolean' },
     images: { type: 'boolean' },
     'checkpoint-dir': { type: 'string' },
-    'skills-config': { type: 'string' },
     'diagnostics-log': { type: 'string' },
     'codex-debate-config': { type: 'string' },
     'codex-task-config': { type: 'string' },
@@ -393,7 +430,8 @@ async function main() {
           values: { workspace, write, images, tailscale: true, bashMode, 'bash-full': bashFull,
             'update-workspaces': updateWorkspaces ?? values['update-workspaces'],
             'bash-safe': bashMode === 'safe', 'funnel-port': String(selectedPort),
-            'state-dir': stateDir ?? values['state-dir'], 'visual-qa-config': values['visual-qa-config'],
+            'state-dir': stateDir ?? values['state-dir'], 'skills-dir': values['skills-dir'],
+            'skills-config': values['skills-config'], 'visual-qa-config': values['visual-qa-config'],
             'visual-qa-full': values['visual-qa-full'] },
           signal: AbortSignal.any([controller.signal, signal])
         }),
