@@ -35,8 +35,13 @@ test("OAuth requires consent and exact resource, and keeps revocable grants acro
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     upstreamRequests.push({ path: req.url, headers: req.headers, body: Buffer.concat(chunks).toString() });
-    res.writeHead(200, { "content-type": "application/json", "mcp-session-id": "not-for-public-proxy" });
-    res.end('{"ok":true}');
+    const body = '{"ok":true}';
+    res.writeHead(200, {
+      "content-type": "application/json",
+      "content-length": String(Buffer.byteLength(body)),
+      "mcp-session-id": "not-for-public-proxy"
+    });
+    res.end(body);
   });
   const upstreamPort = await listen(upstream);
   let gateway, server, local;
@@ -113,6 +118,8 @@ test("OAuth requires consent and exact resource, and keeps revocable grants acro
 
     const ready = await mcp(tokens.access_token, { origin: "https://gemini.google.com", "mcp-session-id": "stale-session", "x-untrusted": "drop" });
     assert.deepEqual(await ready.json(), { ok: true });
+    assert.equal(ready.headers.get("content-length"), String(Buffer.byteLength('{"ok":true}')));
+    assert.equal(ready.headers.get("transfer-encoding"), null);
     assert.equal(ready.headers.get("mcp-session-id"), null);
     assert.equal(upstreamRequests.length, 1);
     assert.equal(upstreamRequests[0].path, "/mcp");

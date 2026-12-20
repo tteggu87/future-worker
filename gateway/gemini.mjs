@@ -122,6 +122,7 @@ export function createGeminiGateway({ origin, stateDir, upstreamPort, upstreamTo
   const revoke = database.prepare("DELETE FROM states WHERE kind IN ('access','refresh') AND json_extract(payload,'$.grant')=?");
   const failures = new Map();
   const streams = new Set();
+  const upstreamAgent = new http.Agent({ keepAlive: true, keepAliveMsecs: 30_000, maxSockets: 128, maxFreeSockets: 16 });
   const enrollmentFile = id => path.join(clients, id + ".enroll.json");
 
   function clientConfig(id) {
@@ -339,7 +340,7 @@ export function createGeminiGateway({ origin, stateDir, upstreamPort, upstreamTo
     const headers = selectHeaders(req.headers, ["accept", "content-type", "content-length", "mcp-protocol-version"]);
     headers.authorization = `Bearer ${upstreamToken}`;
     const upstream = http.request({
-      hostname: "127.0.0.1", port: upstreamPort, path: resourcePath, method: req.method, headers, timeout: 120_000
+      hostname: "127.0.0.1", port: upstreamPort, path: resourcePath, method: req.method, headers, agent: upstreamAgent, timeout: 120_000
     }, response => {
       if (!get("access", token, state.value.client, clock() - streamGrace)) {
         response.destroy();
@@ -347,8 +348,22 @@ export function createGeminiGateway({ origin, stateDir, upstreamPort, upstreamTo
         return;
       }
       const outgoing = selectHeaders(response.headers, ["content-type", "mcp-protocol-version", "retry-after"]);
+      const framing = selectHeaders(response.headers, ["content-length", "content-encoding"]);
+      const encoding = response.headers["content-encoding"];
+      if (encoding && encoding.toLowerCase() !== "identity" && !framing["content-encoding"]) {
+        response.destroy();
+        res.sendStatus(502);
+        return;
+      }
+      if (framing["content-encoding"]) outgoing["content-encoding"] = framing["content-encoding"];
+      if (/^application\/json(?:\s*;|$)/i.test(outgoing["content-type"] ?? "") &&
+        (!encoding || encoding.toLowerCase() === "identity") &&
+        !response.headers["transfer-encoding"] && typeof framing["content-length"] === "string" &&
+        /^\d+$/.test(framing["content-length"]) && Number.isSafeInteger(Number(framing["content-length"]))) {
+        outgoing["content-length"] = framing["content-length"];
+      }
       res.status(response.statusCode || 502).set(outgoing).set("X-Accel-Buffering", "no");
-      res.flushHeaders();
+      if (!outgoing["content-length"]) res.flushHeaders();
       response.on("error", () => res.destroy());
       response.pipe(res);
     });
@@ -397,6 +412,7 @@ export function createGeminiGateway({ origin, stateDir, upstreamPort, upstreamTo
     closed = true;
     clearInterval(sweep);
     for (const stream of streams) stopStream(stream);
+    upstreamAgent.destroy();
     database.close();
   } };
 }

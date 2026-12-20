@@ -8,6 +8,7 @@ import { syncPrivateStateDirectory, taskStateDirectory, writePrivateStateFile } 
 export const GEMINI_JOB_ID = /^[A-Za-z0-9_-]{43}$/;
 const DIGEST = /^[a-f0-9]{64}$/;
 const LEASE_FILE = /^lease-[a-f0-9-]{36}\.json$/;
+const DARWIN_UNVERIFIED_START = "darwin-unverified";
 const RECORD_TTL_MS = 60 * 60_000;
 const MAX_RECORDS = 512;
 const MAX_BYTES = 32 * 1024 * 1024;
@@ -110,7 +111,7 @@ function pidAlive(pid: number): boolean {
   }
 }
 
-function processStart(pid: number): string | undefined {
+function processStart(pid: number): string | null | undefined {
   if (!pidAlive(pid)) return undefined;
   if (process.platform === "linux") {
     let stat: string;
@@ -129,6 +130,8 @@ function processStart(pid: number): string | undefined {
     const start = ps.stdout?.trim();
     if (ps.status === 0 && start) return start;
     if (!pidAlive(pid)) return undefined;
+    const code = (ps.error as NodeJS.ErrnoException | undefined)?.code;
+    if (code === "EPERM" || code === "EACCES") return null;
   } else if (process.platform === "win32") {
     return `win32-${pid}`;
   }
@@ -146,7 +149,8 @@ function removeMissingOk(filename: string): void {
 export function acquireLease(directory: string, unavailable: () => Error): () => void {
   const filename = path.join(directory, "lease-" + randomUUID() + ".json");
   try {
-    const owner = leaseSchema.parse({ pid: process.pid, start: processStart(process.pid) });
+    const start = processStart(process.pid);
+    const owner = leaseSchema.parse({ pid: process.pid, start: start === null ? DARWIN_UNVERIFIED_START : start });
     writePrivateStateFile(filename, Buffer.from(JSON.stringify(owner)));
     for (const entry of fs.readdirSync(directory)) {
       const candidate = path.join(directory, entry);
@@ -158,7 +162,10 @@ export function acquireLease(directory: string, unavailable: () => Error): () =>
         if (missing(error)) continue;
         throw error;
       }
-      if (previous.start === processStart(previous.pid)) throw unavailable();
+      const previousStart = processStart(previous.pid);
+      // Without a birth timestamp, retain every lease whose owner might still be alive.
+      if (previousStart !== undefined && (previousStart === null || previous.start === DARWIN_UNVERIFIED_START ||
+          previous.start === previousStart)) throw unavailable();
       removeMissingOk(candidate);
     }
   } catch (error) {
