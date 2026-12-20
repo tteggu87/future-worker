@@ -18,6 +18,17 @@ import { READ_ONLY_ANNOTATIONS, limitInt, parseBool, textResult,
 import { workspaceWriteRestriction } from "./files.js";
 
 const SKILL_FILE_LIST_TEXT_MAX_BYTES = 16_000;
+const SKILL_DESCRIPTION_SUMMARY_MAX_CHARS = 180;
+
+function summarizeSkillDescription(description: string, maxChars = SKILL_DESCRIPTION_SUMMARY_MAX_CHARS): string {
+  const normalized = description.replace(/\s+/gu, " ").trim();
+  const points = Array.from(normalized);
+  if (points.length <= maxChars) return normalized;
+  const slice = points.slice(0, maxChars - 1).join("");
+  const lastSpace = slice.lastIndexOf(" ");
+  const clipped = lastSpace >= Math.floor(maxChars * 0.6) ? slice.slice(0, lastSpace) : slice;
+  return `${clipped.replace(/[,;:\s-]+$/u, "")}…`;
+}
 
 function supportingFilesText(files: Array<{ path: string; size: number; digest: string }>): string {
   const supporting = files.filter((file) => file.path !== "SKILL.md");
@@ -287,7 +298,7 @@ export function registerWorkspaceTools(
     }
     const skills = args.include_skills ? resolveSkills()?.forScope(workspace).summaries() ?? [] : undefined;
     if (skills?.length) {
-      sections.push(`## Published skills\n\n${skills.map(s => `- ${s.name}: ${s.description}`).join("\n")}`);
+      sections.push(`## Published skills\n\n${skills.map(s => `- ${s.name}: ${summarizeSkillDescription(s.description)}`).join("\n")}`);
     }
     sections.push(`Workspace access: ${workspaceCapabilitiesText(capabilities)}`);
     return textResult(sections.join("\n\n"), {
@@ -473,7 +484,7 @@ export function registerWorkspaceTools(
       if (!args.name) {
         const list = skills.forScope(workspace).summaries();
         return textResult(
-          list.map(s => `- ${s.name} [${s.scope}]: ${s.description}`).join("\n") || "No skills available.",
+          list.map(s => `- ${s.name} [${s.scope}]: ${summarizeSkillDescription(s.description)}`).join("\n") || "No skills available.",
           { ...(workspace ? { workspace_id: workspace.id } : {}), skills: list }
         );
       }

@@ -94,6 +94,16 @@ test('Zero-Pollution Pull: global --skills-dir, workspace override, optional wor
     'alpha-release',
     `---\nname: alpha-release\ndescription: Alpha release procedure.\n---\n\n# Alpha Release\n`
   );
+  const longSkillDescription = [
+    'Coordinate multi-step deployment workflows across staging and production clusters,',
+    'validate release manifests, verify rollback snapshots, and notify downstream owners',
+    'before promoting immutable artifacts with tail-marker-should-be-clipped.'
+  ].join('\n  ');
+  await makeSkill(
+    skillsDir,
+    'verbose-ops',
+    `---\nname: verbose-ops\ndescription: |\n  ${longSkillDescription}\n---\n\n# Verbose Ops\n`
+  );
 
   // Invalid global skill (contains secret) should be skipped without breaking valid skills
   const secretLine = ['CONNECTOR_TOKEN', 'example7'].join('=');
@@ -176,10 +186,24 @@ test('Zero-Pollution Pull: global --skills-dir, workspace override, optional wor
   assert.equal(openedWithSkills.isError, undefined);
   assert.ok(openedWithSkills.structuredContent.published_skills.some(s => s.name === 'gemini-frontend-design' && s.scope === 'global'));
   assert.ok(openedWithSkills.structuredContent.published_skills.some(s => s.name === 'project-a-only' && s.scope === 'workspace'));
+  // Long multiline skill descriptions are collapsed and clipped in listing text, while structuredContent keeps full text
+  const openVerboseLine = openedWithSkills.content[0].text.split('\n').find(line => line.startsWith('- verbose-ops: '));
+  assert.ok(openVerboseLine, 'open_workspace should list verbose-ops');
+  assert.ok(openVerboseLine.endsWith('…'), `expected truncated description, got: ${openVerboseLine}`);
+  assert.ok(Array.from(openVerboseLine.slice('- verbose-ops: '.length)).length <= 180);
+  assert.doesNotMatch(openVerboseLine, /tail-marker-should-be-clipped/);
+  const openVerboseStructured = openedWithSkills.structuredContent.published_skills.find(s => s.name === 'verbose-ops');
+  assert.match(openVerboseStructured.description, /tail-marker-should-be-clipped/);
 
   // 3. Multi-workspace isolation when workspace_id is omitted: only global skills visible
   const globalList = await conn.call('load_skill', {});
   assert.equal(globalList.isError, undefined);
+  const globalVerboseLine = globalList.content[0].text.split('\n').find(line => line.startsWith('- verbose-ops [global]: '));
+  assert.ok(globalVerboseLine, 'load_skill({}) should list verbose-ops');
+  assert.ok(globalVerboseLine.endsWith('…'), `expected truncated description, got: ${globalVerboseLine}`);
+  assert.ok(Array.from(globalVerboseLine.slice('- verbose-ops [global]: '.length)).length <= 180);
+  assert.doesNotMatch(globalVerboseLine, /tail-marker-should-be-clipped/);
+  assert.match(globalList.structuredContent.skills.find(s => s.name === 'verbose-ops').description, /tail-marker-should-be-clipped/);
   const globalNames = globalList.structuredContent.skills.map(s => s.name);
   assert.ok(globalNames.includes('gemini-frontend-design'));
   assert.ok(globalNames.includes('visual-qa'));
