@@ -515,3 +515,37 @@ test('Global skills accept Retina @2x assets, _meta folders, and re.compile scri
   const priv = listed.find(s => s.frontmatter.name === 'private-at-skill');
   assert.equal(priv.resources.some(r => r.uri.includes('secret@prod.txt')), false);
 });
+
+test('globalAllowlist in --skills-config filters global skills and hot-reloads without restart', async t => {
+  const { loadPublishedSkills } = await import('../dist/extensions/skillsCatalog.js');
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'fw-skills-allowlist-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const ws = path.join(dir, 'ws');
+  const skillsDir = path.join(dir, 'skills');
+  const policyFile = path.join(dir, 'skills-config.json');
+  await mkdir(ws);
+  for (const name of ['alpha-skill', 'beta-skill', 'gamma-skill']) {
+    await mkdir(path.join(skillsDir, name), { recursive: true });
+    await writeFile(
+      path.join(skillsDir, name, 'SKILL.md'),
+      `---\nname: ${name}\ndescription: Description for ${name}.\n---\n# ${name}\n`
+    );
+  }
+  await writeFile(policyFile, JSON.stringify({ version: 1, globalAllowlist: ['alpha-skill', 'gamma-skill'] }), { mode: 0o600 });
+
+  const cfg = { allowedRoots: [ws], blockedGlobs: [], skillsDir, skillCatalogFile: policyFile };
+  const first = loadPublishedSkills(cfg);
+  assert.deepEqual(first.list().skills.map(s => s.frontmatter.name), ['alpha-skill', 'gamma-skill']);
+
+  // Hot-reload: narrow to single skill
+  await new Promise(resolve => setTimeout(resolve, 25));
+  await writeFile(policyFile, JSON.stringify({ version: 1, globalAllowlist: ['beta-skill'] }), { mode: 0o600 });
+  const second = loadPublishedSkills(cfg);
+  assert.deepEqual(second.list().skills.map(s => s.frontmatter.name), ['beta-skill']);
+
+  // Empty allowlist hides all global skills
+  await new Promise(resolve => setTimeout(resolve, 25));
+  await writeFile(policyFile, JSON.stringify({ version: 1, globalAllowlist: [] }), { mode: 0o600 });
+  const third = loadPublishedSkills(cfg);
+  assert.deepEqual(third.list().skills.map(s => s.frontmatter.name), []);
+});

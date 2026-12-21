@@ -32,7 +32,8 @@ const catalogPolicy = z.strictObject({
   skills: z.array(z.strictObject({
     workspaceRoot: z.string().min(1).max(4096),
     directory: z.string().min(1).max(512)
-  })).max(32)
+  })).max(32).default([]),
+  globalAllowlist: z.array(z.string().regex(GLOBAL_SKILL_NAME)).max(64).optional()
 });
 
 export type SkillScope = "global" | "workspace";
@@ -770,8 +771,12 @@ export function loadPublishedSkills(config: CatalogConfig, workspace?: Pick<Work
   const watchedWorkspaceDirs: string[] = [];
   let remaining = MAX_CATALOG_BYTES;
 
+  let globalAllowlist: Set<string> | undefined;
   if (config.skillCatalogFile) {
     const policy = readPolicy(config, config.skillCatalogFile);
+    if (policy.globalAllowlist !== undefined) {
+      globalAllowlist = new Set(policy.globalAllowlist.map((name) => name.toLowerCase()));
+    }
     for (const [index, item] of policy.skills.entries()) {
       try {
         const { entry, used, absDirectory } = snapshotEntry(config, guard, labels, item.workspaceRoot, item.directory, remaining);
@@ -793,6 +798,7 @@ export function loadPublishedSkills(config: CatalogConfig, workspace?: Pick<Work
     for (const child of children) {
       if (child.name.startsWith(".") || PRIVATE_NAME.test(child.name) || GLOBAL_CACHE_NAME.test(child.name)) continue;
       if (!child.isDirectory()) continue;
+      if (globalAllowlist !== undefined && !globalAllowlist.has(child.name.toLowerCase())) continue;
       const skillMdPath = path.join(resolvedSkillsDir, child.name, "SKILL.md");
       let hasSkillMd = false;
       try {
