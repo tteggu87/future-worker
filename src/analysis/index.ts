@@ -119,7 +119,7 @@ export async function inspectWorkspace(
   }
 
   const extraction = mode === "summary"
-    ? { files: [], analyzedFiles: 0, scannedBytes: 0, truncated: false, skippedFiles: 0, warnings: [] as string[] }
+    ? { files: [], analyzedFiles: 0, scannedBytes: 0, truncated: false, skippedFiles: 0, unstableReads: 0, warnings: [] as string[] }
     : await extractWorkspaceFiles(config, guard, workspace, inventory.files, { includeImports: mode === "full" });
   // Always populate canonical symbols for mode === "full" so the full cache entry is never poisoned.
   const canonicalSymbols = mode === "summary" ? [] : extraction.files.flatMap((file) => file.symbols).slice(0, limits.maxSymbols);
@@ -156,7 +156,7 @@ export async function inspectWorkspace(
     fingerprint: inventory.fingerprint,
     cache: { hit: false, key }
   };
-  if (extraction.skippedFiles === 0) {
+  if (extraction.skippedFiles === 0 && extraction.unstableReads === 0) {
     setCachedWorkspaceAnalysis(key, canonical);
   }
   return projectAnalysis(canonical, {

@@ -8,6 +8,8 @@ import test from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { startBackend } from '../dist/http.js';
+import { PathGuard } from '../dist/guard.js';
+import { searchWorkspaceStructured } from '../dist/analysis/index.js';
 
 async function withServer(setupOptions, verify) {
   const scratch = await mkdtemp(join(tmpdir(), 'future-worker-dev-'));
@@ -296,16 +298,47 @@ test('inspect_workspace summary mode, late import resolution, prioritized git di
     assert.equal(textSearch.isError, undefined);
     assert.ok(textSearch.structuredContent.analysis.coverage.analyzedFiles > 0);
     assert.ok(textSearch.structuredContent.analysis.coverage.scannedBytes > 0);
+  });
+});
 
-    // 8. Selection budget truncation must not stop structured search after the first 32-file batch
+test('structured search continues past batch 1 even when selection budget is reached', async () => {
+  const scratch = await mkdtemp(join(tmpdir(), 'future-worker-batch-'));
+  const root = join(scratch, 'app');
+  try {
+    await mkdir(join(root, 'src'), { recursive: true });
+    // Create 45 files so eligibleFiles hits maxAnalyzedFiles=40 (selectionBudgetReached=true),
+    // with the needle placed in batch 2 (index >= 32 and < 40)
     for (let i = 0; i < 45; i += 1) {
       await writeFile(
         join(root, 'src', `batch_${String(i).padStart(2, '0')}.ts`),
-        i === 40 ? 'export const needle = "FOUND_AFTER_BATCH_1";\n' : `export const filler_${i} = ${i};\n`
+        i === 35 ? 'export const needle = "FOUND_UNDER_SELECTION_LIMIT";\n' : `export const filler_${i} = ${i};\n`
       );
     }
-    const beyondBatch = await call(client, 'search', { workspace_id, query: 'FOUND_AFTER_BATCH_1', intent: 'text' });
-    assert.equal(beyondBatch.isError, undefined);
-    assert.ok(beyondBatch.structuredContent.analysis.matches.some(m => m.path === 'src/batch_40.ts'));
-  });
+    const canonicalRoot = realpathSync.native(root);
+    const config = {
+      allowedRoots: [canonicalRoot],
+      blockedGlobs: [],
+      maxReadBytes: 1024 * 1024,
+      maxOutputBytes: 65536,
+      maxSearchResults: 200,
+      analysisLimits: {
+        maxInventoryFiles: 200,
+        maxAnalyzedFiles: 40,
+        maxScannedBytes: 4 * 1024 * 1024,
+        maxSymbols: 1000,
+        maxRelationships: 1000
+      }
+    };
+    const guard = new PathGuard(config);
+    const workspace = { id: 'ws_batch_limit', root: canonicalRoot, openedAt: new Date().toISOString() };
+    const res = await searchWorkspaceStructured(config, guard, workspace, {
+      query: 'FOUND_UNDER_SELECTION_LIMIT',
+      intent: 'text'
+    });
+    assert.ok(res.warnings.some(w => w.includes('file or byte limit')));
+    assert.ok(res.matches.some(m => m.path === 'src/batch_35.ts'));
+    assert.equal(res.coverage.analyzedFiles, 40);
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
 });

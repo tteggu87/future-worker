@@ -141,7 +141,7 @@ export async function extractWorkspaceFiles(
   workspace: Workspace,
   inventoryFiles: InventoryFile[],
   options: { includeImports?: boolean } = {}
-): Promise<{ files: ExtractedFile[]; analyzedFiles: number; scannedBytes: number; truncated: boolean; skippedFiles: number; warnings: string[] }> {
+): Promise<{ files: ExtractedFile[]; analyzedFiles: number; scannedBytes: number; truncated: boolean; skippedFiles: number; unstableReads: number; warnings: string[] }> {
   const limits = config.analysisLimits ?? DEFAULT_ANALYSIS_LIMITS;
   const includeImports = options.includeImports !== false;
   const eligible: InventoryFile[] = [];
@@ -182,6 +182,7 @@ export async function extractWorkspaceFiles(
   }
 
   let skippedFiles = 0;
+  let unstableReads = 0;
   let cursor = 0;
   async function worker(): Promise<void> {
     while (cursor < uncachedIndices.length) {
@@ -216,15 +217,15 @@ export async function extractWorkspaceFiles(
         const parsed = parseRawFile(file, text);
         rawResults[idx] = parsed;
         const actualIdentity = `${statAfter.dev}:${statAfter.ino}`;
-        if (
+        const matchesInventory =
           file.identity !== undefined &&
           file.changedMs !== undefined &&
           statAfter.size === file.bytes &&
           statAfter.mtimeMs === file.modifiedMs &&
           statAfter.ctimeMs === file.changedMs &&
           actualIdentity === file.identity &&
-          parsed.actualBytes === statAfter.size
-        ) {
+          parsed.actualBytes === statAfter.size;
+        if (matchesInventory) {
           const weight = 1 + parsed.symbols.length + parsed.specifiers.length + parsed.pythonImports.length;
           setCachedFileExtraction(`${workspace.root}\0${file.path}`, {
             bytes: statAfter.size,
@@ -235,6 +236,8 @@ export async function extractWorkspaceFiles(
             weight,
             data: parsed
           });
+        } else if (file.identity !== undefined && file.changedMs !== undefined) {
+          unstableReads += 1;
         }
       } catch {
         skippedFiles += 1;
@@ -296,6 +299,7 @@ export async function extractWorkspaceFiles(
     scannedBytes,
     truncated: sourceBudgetReached || symbolBudgetReached || skippedFiles > 0,
     skippedFiles,
+    unstableReads,
     warnings
   };
 }
