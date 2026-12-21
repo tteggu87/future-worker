@@ -1,0 +1,17 @@
+metadata:
+  status: Active
+  source_of_truth: true
+  last_updated: 2026-12-21
+  purpose: "Canonical terminology used by docs, manifests, and runtime guidance."
+
+terms:
+  - term: "workspace"
+    definition: "An operator-approved project root directory registered with Future Worker and addressed via an opaque workspace_id."
+  - term: "published_skills"
+    definition: "Operator-curated skill directories loaded from --skills-dir (global) or --skills-config (workspace) and served via load_skill."
+  - term: "checkpoint"
+    definition: "A protected pre-mutation snapshot recorded before file writes/edits so changes can be previewed and restored."
+  - term: "visual_qa"
+    definition: "Automated screenshot capture, overview/diff generation, and optional Google Drive publication for configured presets."
+  - term: "path_guard"
+    definition: "Boundary enforcement layer in src/guard.ts preventing workspace escape, symlink traversal, and access to blocked paths."

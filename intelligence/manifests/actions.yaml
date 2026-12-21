@@ -1,0 +1,7 @@
+metadata:
+  status: Active
+  source_of_truth: false
+  last_updated: 2026-12-21
+  purpose: "Current action contracts that reduce drift between declared behavior, capability bindings, and active implementations."
+
+actions: []

@@ -1,0 +1,7 @@
+metadata:
+  status: Active
+  source_of_truth: false
+  last_updated: 2026-12-21
+  purpose: "Canonical datasets and shapes referenced by actions, capabilities, and schema excerpts."
+
+datasets: []

@@ -1,0 +1,19 @@
+metadata:
+  status: Active
+  source_of_truth: false
+  last_updated: 2026-12-21
+  purpose: "Named entities referenced by actions, datasets, and current repository guidance."
+
+entities:
+  - name: "Workspace"
+    owner: "src/workspaceCatalog.ts"
+    description: "Registered project root with workspace_id, alias, write mode, bash policy, and optional visual QA config."
+  - name: "PublishedSkill"
+    owner: "src/extensions/skillsCatalog.ts"
+    description: "Validated skill directory containing SKILL.md and supporting files under global --skills-dir or workspace --skills-config."
+  - name: "Checkpoint"
+    owner: "src/extensions/checkpoint.ts"
+    description: "Recorded pre-edit file snapshot enabling dry-run preview and rollback via checkpoint_restore."
+  - name: "WorkspaceJob"
+    owner: "src/extensions/geminiJobs.ts"
+    description: "Asynchronous background job (Visual QA or Codex task) tracked by private job_id."

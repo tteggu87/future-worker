@@ -1,0 +1,7 @@
+metadata:
+  status: Active
+  source_of_truth: false
+  last_updated: 2026-12-21
+  purpose: "Capability bindings that map action keys to executable Python implementations."
+
+capabilities: []
