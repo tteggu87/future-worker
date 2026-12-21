@@ -135,8 +135,8 @@ export function createFutureWorkerServer(options: ServerOptions): McpServer {
     instructions: [
       "Use list_workspaces to find available workspace IDs and permissions. Use open_workspace, tree, search, inspect_workspace, and git to explore.",
       "Use read with path or files. Large previews sample head, middle and tail. Focus with around_line, ranges or mode (lines, outline, overview, head, middle, tail). For edits, pass the full-file SHA-256 from read to write or apply_patch.",
-      "If checkpoint is available, use action='list' and action='restore' (dry_run first) to roll back protected writes.",
-      "If visual_qa is available, use action='run' to publish screenshots to Google Drive and action='latest' for the latest run.",
+      "If checkpoint tools are available, use checkpoint_list to inspect recent checkpoints and checkpoint with action='restore' (dry_run first) to roll back protected writes.",
+      "If Visual QA tools are available, use get_latest_visual_qa to read the latest published run and visual_qa with action='run' to capture and publish screenshots to Google Drive.",
       "If workspace_job is available, use action='list', action='get', or action='cancel' to track or manage background jobs."
     ].join(" ")
   });

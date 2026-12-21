@@ -2,7 +2,7 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import { inDegreeByPath } from "../analysis/graph.js";
-import { DEFAULT_ANALYSIS_LIMITS, inspectWorkspace, type WorkspaceAnalysis } from "../analysis/index.js";
+import { DEFAULT_ANALYSIS_LIMITS, inspectWorkspace, type StructuredSearchResult, type WorkspaceAnalysis } from "../analysis/index.js";
 import { isWritableGeminiBashWorkspace, workspaceAllowsFullGeminiBash } from "../bashOps.js";
 import { checkpointConfigurations } from "../config.js";
 import { geminiGitChanges } from "../extensions/geminiWorkspace.js";
@@ -67,6 +67,58 @@ function analysisHighlights(result: WorkspaceAnalysis): string[] {
 function analysisTextLabel(value: string): string {
   return value.replace(/[\p{Cc}\p{Zl}\p{Zp}`<>]/gu,
     (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
+
+const STRUCTURED_SEARCH_SUMMARY_MAX_BYTES = 1800;
+const STRUCTURED_SEARCH_GROUP_LABELS = [
+  ["definitions", "Definitions"],
+  ["references", "References"],
+  ["tests", "Tests"],
+  ["configuration", "Configuration"],
+  ["documentation", "Documentation"],
+  ["other", "Other"]
+] as const;
+
+function structuredSearchSummaryText(analysis: StructuredSearchResult): string {
+  const unavailableKey = analysis.cache.key === "disabled" || analysis.cache.key === "unavailable";
+  const lexicalOnlyKey = analysis.cache.key === "lexical-only" || analysis.cache.key === "regex-skipped";
+  const warnings = [...new Set(analysis.warnings.filter(Boolean))];
+  const lines: string[] = [];
+
+  if (unavailableKey || lexicalOnlyKey) {
+    lines.push(unavailableKey
+      ? "Analysis — unavailable (lexical results only)"
+      : `Analysis — ${analysis.intent} (lexical results only)`);
+  } else {
+    lines.push(`Analysis — ${analysis.intent}${analysis.coverage.truncated ? " (partial)" : ""}`);
+    const counts = STRUCTURED_SEARCH_GROUP_LABELS
+      .map(([key, label]) => [analysis.groups[key].length, label.toLowerCase()] as const)
+      .filter(([count]) => count > 0)
+      .map(([count, label]) => `${count} ${label}`);
+    lines.push(counts.length ? `Returned — ${counts.join(", ")}` : "Returned — no structured matches");
+    for (const [key, label] of STRUCTURED_SEARCH_GROUP_LABELS) {
+      const items = analysis.groups[key];
+      if (!items.length) continue;
+      const sample = items.slice(0, 2).map((item) => {
+        const inferred = item.confidence !== "strong" || item.reasons.some((reason) => /relationship|inferred|related/i.test(reason));
+        return `${analysisTextLabel(item.path)}:${item.line}${inferred ? " (inferred)" : ""}`;
+      });
+      lines.push(`${label} — ${sample.join(", ")}`);
+    }
+  }
+  for (const warning of warnings.slice(0, 3)) {
+    lines.push(`Warning — ${analysisTextLabel(warning)}`);
+  }
+
+  const bounded: string[] = [];
+  let usedBytes = 0;
+  for (const line of lines) {
+    const lineBytes = Buffer.byteLength(line, "utf8") + (bounded.length ? 1 : 0);
+    if (usedBytes + lineBytes > STRUCTURED_SEARCH_SUMMARY_MAX_BYTES) break;
+    bounded.push(line);
+    usedBytes += lineBytes;
+  }
+  return bounded.join("\n");
 }
 
 function analysisTextExamples(
@@ -441,7 +493,10 @@ export function registerWorkspaceTools(
     };
     if (result.coverage) structured.coverage = result.coverage;
     if (result.analysis) structured.analysis = result.analysis;
-    return textResult(result.text, structured);
+    const text = result.analysis
+      ? `${result.text}\n\n${structuredSearchSummaryText(result.analysis)}`
+      : result.text;
+    return textResult(text, structured);
   });
 
   if ((config.skillCatalogFile || config.skillsDir) && (getPublishedSkills || publishedSkills)) {

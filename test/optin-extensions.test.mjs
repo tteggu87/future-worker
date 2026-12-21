@@ -134,7 +134,7 @@ test('Phase 4 extensions remain strictly opt-in and register cleanly when config
           'codex_debate', 'get_codex_debate', 'cancel_codex_debate',
           'run_codex_task', 'apply_job_changes',
           'run_validation_preset', 'run_workspace_command', 'apply_vm_review_diff',
-          'visual_qa', 'workspace_job'
+          'visual_qa', 'get_latest_visual_qa', 'workspace_job'
         ]) {
           assert.equal(names.has(expected), true, `Expected ${expected} to be registered`);
         }

@@ -20,6 +20,43 @@ function cacheKey(
   return `${workspace.id}:${JSON.stringify([scope, mode, inventory.fingerprint, inventory.coverage.truncated, config.analysisLimits ?? DEFAULT_ANALYSIS_LIMITS])}`;
 }
 
+const PROJECT_MANIFEST_NAMES = new Set([
+  "package.json",
+  "pyproject.toml",
+  "cargo.toml",
+  "go.mod",
+  "pom.xml",
+  "build.gradle",
+  "build.gradle.kts",
+  "gemfile",
+  "composer.json",
+  "makefile",
+  "cmakelists.txt"
+]);
+
+function rankImportantFiles(files: WorkspaceAnalysis["files"], scope: string): string[] {
+  const prefix = scope === "." ? "" : `${scope}/`;
+  const candidates = files.filter((file) => file.role === "config" || /(^|\/)(README|AGENTS)\.md$/i.test(file.path));
+  const scored = candidates.map((file) => {
+    const relative = file.path === scope ? file.path : (prefix && file.path.startsWith(prefix) ? file.path.slice(prefix.length) : file.path);
+    const parts = relative.split("/");
+    const depth = Math.max(0, parts.length - 1);
+    const base = (parts[parts.length - 1] ?? "").toLowerCase();
+    const isAgents = base === "agents.md";
+    const isReadme = base === "readme.md";
+    const isManifest = PROJECT_MANIFEST_NAMES.has(base);
+    let tier = 5;
+    if (depth === 0 && isAgents) tier = 0;
+    else if (depth === 0 && (isManifest || isReadme)) tier = 1;
+    else if (depth === 0 && file.role === "config") tier = 2;
+    else if (isManifest) tier = 3;
+    else if (file.role === "config") tier = 4;
+    return { path: file.path, tier, depth };
+  });
+  scored.sort((a, b) => a.tier - b.tier || a.depth - b.depth || a.path.localeCompare(b.path));
+  return scored.map((entry) => entry.path);
+}
+
 function areasFor(files: WorkspaceAnalysis["files"], scope: string): WorkspaceAnalysis["areas"] {
   const counts = new Map<string, { role: WorkspaceAnalysis["files"][number]["role"]; files: number }>();
   const prefix = scope === "." ? "" : scope + "/";
@@ -138,7 +175,7 @@ export async function inspectWorkspace(
     languages,
     projectTypes: detectProjectTypes(inventory.files),
     entrypoints: inventory.files.filter((file) => file.entrypoint).map((file) => file.path),
-    importantFiles: inventory.files.filter((file) => file.role === "config" || /(^|\/)(README|AGENTS)\.md$/i.test(file.path)).map((file) => file.path),
+    importantFiles: rankImportantFiles(inventory.files, scope),
     areas: areasFor(inventory.files, scope),
     files: inventory.files,
     symbols: canonicalSymbols,

@@ -188,7 +188,21 @@ fs.writeFileSync(path.join(outDir, "home-desktop.webp"), data);
       arguments: { workspace_id: workspaceId, action: "cancel", job_id: jobId, wait_ms: 1000 }
     })).isError, true);
 
-    // 5. visual_qa action='latest' returns not_found since publish was false
+    // 5. visual_qa action='latest' and read-only get_latest_visual_qa both return not_found since publish was false
+    const { tools } = await client.listTools();
+    const latestTool = tools.find(t => t.name === "get_latest_visual_qa");
+    assert.ok(latestTool, "Expected get_latest_visual_qa to be registered");
+    assert.equal(latestTool.annotations?.readOnlyHint, true);
+    assert.equal(latestTool.annotations?.destructiveHint, false);
+    assert.equal(latestTool.annotations?.openWorldHint, false);
+
+    const latestReadOnly = await client.callTool({
+      name: "get_latest_visual_qa",
+      arguments: { workspace_id: workspaceId }
+    });
+    assert.equal(latestReadOnly.isError, undefined);
+    assert.equal(latestReadOnly.structuredContent.status, "not_found");
+
     const latest = await client.callTool({
       name: "visual_qa",
       arguments: { workspace_id: workspaceId, action: "latest" }

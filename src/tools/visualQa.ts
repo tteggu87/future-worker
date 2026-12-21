@@ -3,7 +3,7 @@ import { GEMINI_OPERATION_ID } from "../extensions/geminiJobQueue.js";
 import { WorkspaceError, type WorkspaceManager } from "../guard.js";
 import { type VisualQa } from "../visualQa/runner.js";
 import { MAX_VISUAL_SHOTS, visualIdSchema, type VisualAsset, type VisualResult } from "../visualQa/types.js";
-import { HANDOFF_WRITE_ANNOTATIONS, WORKSPACE_ID_DESCRIPTION, textResult, type RegisterTool } from "./contracts.js";
+import { HANDOFF_WRITE_ANNOTATIONS, READ_ONLY_ANNOTATIONS, WORKSPACE_ID_DESCRIPTION, textResult, type RegisterTool } from "./contracts.js";
 import { clampedJobWait, isPending, jobIssueText, jobProgressText, jobSubmissionText, waitSignal } from "./jobWait.js";
 
 const percent = new Intl.NumberFormat("en", { style: "percent", maximumFractionDigits: 1 });
@@ -58,9 +58,32 @@ export function registerVisualQaTools(
 ) {
   const workspace_id = z.string().min(1).describe(WORKSPACE_ID_DESCRIPTION);
   const selection = z.array(visualIdSchema).min(1).max(MAX_VISUAL_SHOTS).optional();
+
+  function latestVisualQaResult(workspaceId: string, suite?: string) {
+    const workspace = workspaces.getWorkspace(workspaceId);
+    const result = backend.latest(workspace, suite);
+    if (!result || result.drive.status !== "published") {
+      return textResult("No published Visual QA run for this selection.", { workspace_id: workspace.id, status: "not_found" });
+    }
+    return textResult(visualText(result), {
+      workspace_id: workspace.id, status: "published", driveFolderId: result.drive.folderId,
+      latestFileId: result.drive.latestFileId, assets: result.assets, visualResult: result
+    });
+  }
+
+  register("get_latest_visual_qa", {
+    title: "Get Latest Visual QA",
+    description: "Read the last published Visual QA run and Drive links from local state without recapturing.",
+    annotations: READ_ONLY_ANNOTATIONS,
+    inputSchema: {
+      workspace_id,
+      suite: visualIdSchema.optional().describe("Optional suite name filter.")
+    }
+  }, async (args) => latestVisualQaResult(args.workspace_id, args.suite));
+
   register("visual_qa", {
     title: "Visual QA",
-    description: "Run Visual QA captures (action='run'; omit preset to list approved presets, or pass preset to capture and publish screenshots to Google Drive) or read the latest published run without recapturing (action='latest'). Reuse operation_id to recover the same submission. Use workspace_job (action='get') if a run is still pending.",
+    description: "Run Visual QA captures (action='run'; omit preset to list approved presets, or pass preset to capture and publish screenshots to Google Drive) or read the latest published run without recapturing (action='latest'; prefer get_latest_visual_qa for read-only lookup). Reuse operation_id to recover the same submission. Use workspace_job (action='get') if a run is still pending.",
     annotations: { ...HANDOFF_WRITE_ANNOTATIONS, destructiveHint: true, openWorldHint: true },
     inputSchema: {
       workspace_id,
@@ -75,20 +98,13 @@ export function registerVisualQaTools(
       suite: visualIdSchema.optional().describe("With action='latest', filter by suite name.")
     }
   }, async (args, signal) => {
-    const workspace = workspaces.getWorkspace(args.workspace_id);
     if (args.action === "latest") {
       if (["preset", "shots", "routes", "force_build", "publish", "operation_id", "wait_ms"].some(key => args[key] !== undefined)) {
         throw new WorkspaceError("Run options are only valid with action='run'.");
       }
-      const result = backend.latest(workspace, args.suite);
-      if (!result || result.drive.status !== "published") {
-        return textResult("No published Visual QA run for this selection.", { workspace_id: workspace.id, status: "not_found" });
-      }
-      return textResult(visualText(result), {
-        workspace_id: workspace.id, status: "published", driveFolderId: result.drive.folderId,
-        latestFileId: result.drive.latestFileId, assets: result.assets, visualResult: result
-      });
+      return latestVisualQaResult(args.workspace_id, args.suite);
     }
+    const workspace = workspaces.getWorkspace(args.workspace_id);
     if (args.suite !== undefined) {
       throw new WorkspaceError("suite is only valid with action='latest'.");
     }

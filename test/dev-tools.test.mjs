@@ -127,9 +127,20 @@ test('apply_patch, git status/diff/log/impact, and checkpoint list/restore work 
     assert.match(git.content[0].text, /src\/math\.ts/);
     assert.match(git.content[0].text, /Initial commit/);
 
+    const { tools } = await client.listTools();
+    const checkpointListTool = tools.find(t => t.name === 'checkpoint_list');
+    assert.ok(checkpointListTool, 'Expected checkpoint_list to be registered');
+    assert.equal(checkpointListTool.annotations?.readOnlyHint, true);
+    assert.equal(checkpointListTool.annotations?.destructiveHint, false);
+
+    const cpListReadOnly = await call(client, 'checkpoint_list', { workspace_id });
+    assert.equal(cpListReadOnly.isError, undefined);
+    assert.equal(cpListReadOnly.structuredContent.checkpoints.length, 1);
+
     const cpList = await call(client, 'checkpoint', { workspace_id, action: 'list' });
     assert.equal(cpList.isError, undefined);
     assert.equal(cpList.structuredContent.checkpoints.length, 1);
+    assert.equal(cpListReadOnly.structuredContent.checkpoints[0].checkpoint_id, cpList.structuredContent.checkpoints[0].checkpoint_id);
     const cpId = cpList.structuredContent.checkpoints[0].checkpoint_id;
 
     // Cross-action validation
@@ -298,6 +309,58 @@ test('inspect_workspace summary mode, late import resolution, prioritized git di
     assert.equal(textSearch.isError, undefined);
     assert.ok(textSearch.structuredContent.analysis.coverage.analyzedFiles > 0);
     assert.ok(textSearch.structuredContent.analysis.coverage.scannedBytes > 0);
+    assert.match(textSearch.content[0].text, /Analysis — text/);
+
+    // 8. Lexical-only search omits structured summary, while symbol/regex-fallback surface analysis status in text
+    const lexicalOnly = await call(client, 'search', { workspace_id, query: 'add' });
+    assert.equal(lexicalOnly.isError, undefined);
+    assert.equal(lexicalOnly.content[0].text.includes('Analysis —'), false);
+
+    const symbolSearch = await call(client, 'search', { workspace_id, query: 'add', intent: 'symbol' });
+    assert.equal(symbolSearch.isError, undefined);
+    assert.match(symbolSearch.content[0].text, /Analysis — symbol/);
+    assert.match(symbolSearch.content[0].text, /Definitions — src\/math\.ts:/);
+
+    const impactSearch = await call(client, 'search', { workspace_id, query: 'add', intent: 'impact' });
+    assert.equal(impactSearch.isError, undefined);
+    assert.match(impactSearch.content[0].text, /Analysis — impact/);
+    assert.match(impactSearch.content[0].text, /Definitions — src\/math\.ts:/);
+    assert.match(impactSearch.content[0].text, /References — src\/index\.ts:/);
+
+    const regexStructured = await call(client, 'search', { workspace_id, query: 'add', regex: true, intent: 'symbol' });
+    if (!regexStructured.isError) {
+      assert.match(regexStructured.content[0].text, /Analysis — .*lexical results only/);
+      assert.match(regexStructured.content[0].text, /Warning — /);
+    }
+
+    // 9. importantFiles ranks scope-root AGENTS.md, manifests, README.md, and configs ahead of nested docs/*/README.md
+    await mkdir(join(root, 'docs', 'adr'), { recursive: true });
+    await mkdir(join(root, 'docs', 'archive'), { recursive: true });
+    await mkdir(join(root, 'packages', 'web', 'docs'), { recursive: true });
+    await writeFile(join(root, 'AGENTS.md'), '# Agents\n');
+    await writeFile(join(root, 'README.md'), '# Root\n');
+    await writeFile(join(root, 'tsconfig.json'), '{}\n');
+    await writeFile(join(root, 'docs', 'adr', 'README.md'), '# ADR\n');
+    await writeFile(join(root, 'docs', 'archive', 'README.md'), '# Archive\n');
+    await writeFile(join(root, 'packages', 'web', 'AGENTS.md'), '# Web Agents\n');
+    await writeFile(join(root, 'packages', 'web', 'package.json'), '{"name":"web"}\n');
+    await writeFile(join(root, 'packages', 'web', 'docs', 'README.md'), '# Web Docs\n');
+
+    const rootRanked = await call(client, 'inspect_workspace', { workspace_id, detail: 'summary' });
+    assert.equal(rootRanked.isError, undefined);
+    const rootImportant = rootRanked.structuredContent.important_files;
+    assert.equal(rootImportant[0], 'AGENTS.md');
+    assert.ok(rootImportant.indexOf('package.json') < rootImportant.indexOf('docs/adr/README.md'));
+    assert.ok(rootImportant.indexOf('README.md') < rootImportant.indexOf('docs/adr/README.md'));
+    assert.ok(rootImportant.indexOf('tsconfig.json') < rootImportant.indexOf('docs/adr/README.md'));
+    assert.ok(rootImportant.indexOf('packages/web/package.json') < rootImportant.indexOf('docs/adr/README.md'));
+
+    const subRanked = await call(client, 'inspect_workspace', { workspace_id, path: 'packages/web', detail: 'summary' });
+    assert.equal(subRanked.isError, undefined);
+    const subImportant = subRanked.structuredContent.important_files;
+    assert.equal(subImportant[0], 'packages/web/AGENTS.md');
+    assert.equal(subImportant[1], 'packages/web/package.json');
+    assert.ok(subImportant.indexOf('packages/web/package.json') < subImportant.indexOf('packages/web/docs/README.md'));
   });
 });
 
