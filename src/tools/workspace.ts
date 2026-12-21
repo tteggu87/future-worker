@@ -314,30 +314,38 @@ export function registerWorkspaceTools(
   if (config.analysisEnabled !== false) {
     register("inspect_workspace", {
       title: "Inspect Workspace",
-      description: "Build a bounded repository map with languages, project types, entrypoints, areas, symbols, relationships, and coverage warnings.",
+      description: "Build a bounded repository map with languages, project types, entrypoints, areas, symbols, relationships, and coverage warnings. Use detail='summary' for a fast, low-token repo overview on large repositories before drilling into a path.",
       inputSchema: {
         workspace_id: mutationWorkspaceId,
         path: z.string().optional().describe("Optional workspace-relative file or subtree to analyze. Default: entire workspace."),
-        max_files: z.number().int().min(1).max(100000).optional().describe("Maximum returned file records. Default: 300."),
-        include_symbols: z.boolean().optional().describe("Include symbols in the structured result and text examples. Default: true."),
-        include_relationships: z.boolean().optional().describe("Include relationships in the structured result and text examples. Default: true."),
+        detail: z.enum(["summary", "full"]).optional().describe("Use 'summary' to skip symbol/relationship extraction for a fast, low-token overview. Defaults to 'full'."),
+        max_files: z.number().int().min(1).max(100000).optional().describe("Maximum returned file records. Default: 100 in summary mode, 300 in full mode."),
+        include_symbols: z.boolean().optional().describe("Include symbols in the structured result and text examples. Default: false in summary mode, true in full mode."),
+        include_relationships: z.boolean().optional().describe("Include relationships in the structured result and text examples. Default: false in summary mode, true in full mode."),
         max_symbols: z.number().int().min(1).max(100000).optional().describe("Maximum returned symbols."),
         max_relationships: z.number().int().min(1).max(250000).optional().describe("Maximum returned relationships.")
       },
       annotations: READ_ONLY_ANNOTATIONS
     }, async (args) => {
       const workspace = workspaces.getWorkspace(args.workspace_id);
-      const result = await inspectWorkspace(config, guard, workspace, { path: args.path });
+      const summaryMode = args.detail === "summary";
+      const includeSymbols = args.include_symbols ?? !summaryMode;
+      const includeRelationships = args.include_relationships ?? !summaryMode;
+      const result = await inspectWorkspace(config, guard, workspace, {
+        path: args.path,
+        includeSymbols,
+        includeRelationships
+      });
       const limits = config.analysisLimits ?? DEFAULT_ANALYSIS_LIMITS;
-      const fileLimit = limitInt(args.max_files, 300, 1, limits.maxInventoryFiles);
+      const fileLimit = limitInt(args.max_files, summaryMode ? 100 : 300, 1, limits.maxInventoryFiles);
       const symbolLimit = limitInt(args.max_symbols, 500, 1, limits.maxSymbols);
       const relationshipLimit = limitInt(args.max_relationships, 800, 1, limits.maxRelationships);
       const files = result.files.slice(0, fileLimit);
-      const symbols = args.include_symbols === false ? [] : result.symbols.slice(0, symbolLimit);
-      const relationships = args.include_relationships === false ? [] : result.relationships.slice(0, relationshipLimit);
+      const symbols = !includeSymbols ? [] : result.symbols.slice(0, symbolLimit);
+      const relationships = !includeRelationships ? [] : result.relationships.slice(0, relationshipLimit);
       const outputLimited = files.length < result.files.length ||
-        (args.include_symbols !== false && symbols.length < result.symbols.length) ||
-        (args.include_relationships !== false && relationships.length < result.relationships.length);
+        (includeSymbols && symbols.length < result.symbols.length) ||
+        (includeRelationships && relationships.length < result.relationships.length);
       const outputWarnings = [
         ...result.warnings,
         ...(outputLimited ? ["Structured output was limited. Use path or max_* arguments to request a narrower or larger result."] : [])

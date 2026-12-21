@@ -14,7 +14,7 @@ import {
 import { publishNewFile } from "./filePublish.js";
 import type { Workspace } from "./guard.js";
 import { WorkspaceError, displayPath, normalizeRelPath, PathGuard } from "./guard.js";
-import { hasSecretValue, redactSensitiveText } from "./redact.js";
+import { findSecretMatch, redactSensitiveText } from "./redact.js";
 import { applyTextEdits, validateTextEdits, type TextEdit } from "./textEdits.js";
 
 export interface TreeOptions {
@@ -460,8 +460,10 @@ export async function writeTextFile(
   if (contentBytes > config.maxWriteBytes) {
     throw new WorkspaceError(`Write content is too large (${contentBytes} bytes). Limit: ${config.maxWriteBytes} bytes.`);
   }
-  if (hasSecretValue(content)) {
-    throw new WorkspaceError("Secret-looking content is blocked from write. Use placeholders such as [REDACTED_SECRET] in handoff files.");
+  const writeSecret = findSecretMatch(content);
+  if (writeSecret) {
+    const safeLabel = resolved.relPath.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}`]/gu, " ").trim().slice(0, 200);
+    throw new WorkspaceError(`Secret-looking content is blocked from write (${safeLabel}:${writeSecret.line}, rule: ${writeSecret.rule}). Use placeholders such as [REDACTED_SECRET] in handoff files.`);
   }
 
   return withFileWriteLocks([resolved.absPath], async () => {
@@ -524,8 +526,10 @@ export async function editTextFile(
       Math.min(limit, original.data.length + config.maxWriteBytes),
       !options.edits && options.startLine === undefined && options.endLine === undefined);
     const afterBytes = Buffer.byteLength(after);
-    if (hasSecretValue(after)) {
-      throw new WorkspaceError("Secret-looking content is blocked from edit. Use placeholders such as [REDACTED_SECRET] in handoff files.");
+    const editSecret = findSecretMatch(after);
+    if (editSecret) {
+      const safeLabel = resolved.relPath.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}`]/gu, " ").trim().slice(0, 200);
+      throw new WorkspaceError(`Secret-looking content is blocked from edit (${safeLabel}:${editSecret.line}, rule: ${editSecret.rule}). Use placeholders such as [REDACTED_SECRET] in handoff files.`);
     }
 
     const diff = makeUnifiedDiff(before, after, resolved.relPath);

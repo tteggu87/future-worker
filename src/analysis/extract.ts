@@ -2,8 +2,12 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import type { WorkspaceConfig } from "../config.js";
 import type { PathGuard, Workspace } from "../guard.js";
-import { pythonImportResolver } from "./pythonImports.js";
+import { getCachedFileExtraction, setCachedFileExtraction } from "./cache.js";
+import { parsePythonImports, resolvePythonImportsFromParsed, type PythonImport } from "./pythonImports.js";
 import { DEFAULT_ANALYSIS_LIMITS, type AnalysisConfidence, type AnalysisLanguage, type AnalysisSymbol, type AnalysisSymbolKind, type InventoryFile } from "./types.js";
+
+const EXTRACTION_PARSER_VERSION = 1;
+const EXTRACTION_CONCURRENCY = 8;
 
 type Pattern = { regex: RegExp; kind: AnalysisSymbolKind };
 
@@ -77,9 +81,38 @@ export function matchDeclaration(language: AnalysisLanguage, line: string): Pick
 
 export interface ExtractedFile {
   path: string;
-  text: string;
   symbols: AnalysisSymbol[];
   imports: Array<{ target: string; confidence: AnalysisConfidence; source: string }>;
+}
+
+interface RawFileExtraction {
+  actualBytes: number;
+  symbols: AnalysisSymbol[];
+  specifiers: string[];
+  pythonImports: PythonImport[];
+}
+
+function parseRawFile(file: InventoryFile, text: string): RawFileExtraction {
+  const symbols: AnalysisSymbol[] = [];
+  const specifiers: string[] = [];
+  const pythonImports = file.language === "python" ? parsePythonImports(text) : [];
+  const lines = text.split(/\r?\n/);
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = index === 0 ? lines[index].replace(/^\uFEFF/, "") : lines[index];
+    const declaration = matchDeclaration(file.language, line);
+    if (declaration) {
+      symbols.push({ ...declaration, path: file.path, line: index + 1, confidence: "strong" });
+    }
+    for (const specifier of importSpecifiers(file.language, line)) {
+      specifiers.push(specifier);
+    }
+  }
+  return {
+    actualBytes: Buffer.byteLength(text, "utf8"),
+    symbols,
+    specifiers,
+    pythonImports
+  };
 }
 
 function importSpecifiers(language: AnalysisLanguage, line: string): string[] {
@@ -106,53 +139,110 @@ export async function extractWorkspaceFiles(
   config: WorkspaceConfig,
   guard: PathGuard,
   workspace: Workspace,
-  inventoryFiles: InventoryFile[]
+  inventoryFiles: InventoryFile[],
+  options: { includeImports?: boolean } = {}
 ): Promise<{ files: ExtractedFile[]; analyzedFiles: number; scannedBytes: number; truncated: boolean; warnings: string[] }> {
   const limits = config.analysisLimits ?? DEFAULT_ANALYSIS_LIMITS;
-  const fileSet = new Set(inventoryFiles.map((file) => file.path));
-  const resolvePythonImports = pythonImportResolver(inventoryFiles);
+  const includeImports = options.includeImports !== false;
+  const eligible: InventoryFile[] = [];
+  let estimatedBytes = 0;
+  let sourceBudgetReached = false;
+
+  for (const file of inventoryFiles) {
+    if (!SOURCE_LANGUAGES.has(file.language) || file.generated) continue;
+    if (eligible.length >= limits.maxAnalyzedFiles || estimatedBytes + file.bytes > limits.maxScannedBytes) {
+      sourceBudgetReached = true;
+      break;
+    }
+    estimatedBytes += file.bytes;
+    eligible.push(file);
+  }
+
+  const rawResults = new Array<RawFileExtraction | undefined>(eligible.length);
+  const uncachedIndices: number[] = [];
+
+  for (let i = 0; i < eligible.length; i += 1) {
+    const file = eligible[i]!;
+    const cacheKey = `${workspace.root}\0${file.path}`;
+    const cached = file.identity !== undefined && file.changedMs !== undefined
+      ? getCachedFileExtraction<RawFileExtraction>(cacheKey)
+      : undefined;
+    if (
+      cached &&
+      cached.bytes === file.bytes &&
+      cached.modifiedMs === file.modifiedMs &&
+      cached.changedMs === file.changedMs &&
+      cached.identity === file.identity &&
+      cached.parserVersion === EXTRACTION_PARSER_VERSION
+    ) {
+      rawResults[i] = cached.data;
+    } else {
+      uncachedIndices.push(i);
+    }
+  }
+
+  let skippedFiles = 0;
+  let cursor = 0;
+  async function worker(): Promise<void> {
+    while (cursor < uncachedIndices.length) {
+      const idx = uncachedIndices[cursor++]!;
+      const file = eligible[idx]!;
+      try {
+        const resolved = guard.resolve(workspace, file.path);
+        const text = await fsp.readFile(resolved.absPath, "utf8");
+        const parsed = parseRawFile(file, text);
+        rawResults[idx] = parsed;
+        if (file.identity !== undefined && file.changedMs !== undefined && parsed.actualBytes === file.bytes) {
+          const weight = 1 + parsed.symbols.length + parsed.specifiers.length + parsed.pythonImports.length;
+          setCachedFileExtraction(`${workspace.root}\0${file.path}`, {
+            bytes: file.bytes,
+            modifiedMs: file.modifiedMs,
+            changedMs: file.changedMs,
+            identity: file.identity,
+            parserVersion: EXTRACTION_PARSER_VERSION,
+            weight,
+            data: parsed
+          });
+        }
+      } catch {
+        skippedFiles += 1;
+      }
+    }
+  }
+
+  const workerCount = Math.min(EXTRACTION_CONCURRENCY, uncachedIndices.length);
+  if (workerCount > 0) {
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  }
+
+  const fileSet = includeImports ? new Set(inventoryFiles.map((file) => file.path)) : undefined;
+  const resolvePythonImports = includeImports ? resolvePythonImportsFromParsed(inventoryFiles) : undefined;
   const extracted: ExtractedFile[] = [];
   let scannedBytes = 0;
   let symbolCount = 0;
-  let sourceBudgetReached = false;
   let symbolBudgetReached = false;
-  let skippedFiles = 0;
-  for (const file of inventoryFiles) {
-    if (!SOURCE_LANGUAGES.has(file.language) || file.generated) continue;
-    if (extracted.length >= limits.maxAnalyzedFiles || scannedBytes + file.bytes > limits.maxScannedBytes) {
+
+  for (let i = 0; i < eligible.length; i += 1) {
+    const raw = rawResults[i];
+    if (!raw) continue;
+    const file = eligible[i]!;
+    if (scannedBytes + raw.actualBytes > limits.maxScannedBytes) {
       sourceBudgetReached = true;
       break;
     }
-    let text: string;
-    try {
-      const resolved = guard.resolve(workspace, file.path);
-      text = await fsp.readFile(resolved.absPath, "utf8");
-    } catch {
-      skippedFiles += 1;
-      continue;
-    }
-    const actualBytes = Buffer.byteLength(text, "utf8");
-    if (scannedBytes + actualBytes > limits.maxScannedBytes) {
-      sourceBudgetReached = true;
-      break;
-    }
-    scannedBytes += actualBytes;
-    const symbols: AnalysisSymbol[] = [];
-    const imports = file.language === "python" ? resolvePythonImports(file.path, text) : [];
-    const seenImports = new Set<string>();
-    const lines = text.split(/\r?\n/);
-    for (let index = 0; index < lines.length; index += 1) {
-      const line = index === 0 ? lines[index].replace(/^\uFEFF/, "") : lines[index];
-      const declaration = matchDeclaration(file.language, line);
-      if (declaration) {
-        if (symbolCount < limits.maxSymbols) {
-          symbols.push({ ...declaration, path: file.path, line: index + 1, confidence: "strong" });
-          symbolCount += 1;
-        } else {
-          symbolBudgetReached = true;
-        }
+    scannedBytes += raw.actualBytes;
+    const remainingSymbols = Math.max(0, limits.maxSymbols - symbolCount);
+    const symbols = raw.symbols.length <= remainingSymbols ? raw.symbols : raw.symbols.slice(0, remainingSymbols);
+    if (raw.symbols.length > remainingSymbols) symbolBudgetReached = true;
+    symbolCount += symbols.length;
+
+    const imports: ExtractedFile["imports"] = [];
+    if (includeImports && fileSet && resolvePythonImports) {
+      if (file.language === "python") {
+        imports.push(...resolvePythonImports(file.path, raw.pythonImports));
       }
-      for (const specifier of importSpecifiers(file.language, line)) {
+      const seenImports = new Set<string>(imports.map((item) => item.target));
+      for (const specifier of raw.specifiers) {
         const target = resolveInternalImport(file.path, specifier, fileSet);
         if (target && !seenImports.has(target)) {
           seenImports.add(target);
@@ -160,8 +250,9 @@ export async function extractWorkspaceFiles(
         }
       }
     }
-    extracted.push({ path: file.path, text, symbols, imports });
+    extracted.push({ path: file.path, symbols, imports });
   }
+
   const warnings = [
     ...(sourceBudgetReached ? ["Source analysis reached its file or byte limit."] : []),
     ...(symbolBudgetReached ? ["Symbol extraction reached its configured limit."] : []),

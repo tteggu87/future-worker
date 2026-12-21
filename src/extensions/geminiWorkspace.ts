@@ -253,6 +253,12 @@ function diffStats(output: Buffer, allowedPaths: Set<string>): { additions: numb
   return { additions, deletions };
 }
 
+const LOW_PRIORITY_DIFF_PATH = /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|Cargo\.lock|poetry\.lock|uv\.lock|composer\.lock|Gemfile\.lock|Podfile\.lock|go\.sum)$|\.(?:min\.(?:js|css)|map)$/i;
+
+function isLowPriorityDiffPath(file: string): boolean {
+  return LOW_PRIORITY_DIFF_PATH.test(file);
+}
+
 export async function geminiGitChanges(
   config: WorkspaceConfig, guard: PathGuard, workspace: Workspace, options: GeminiGitOptions = {}
 ) {
@@ -580,7 +586,10 @@ async function reviewWorkspace(
     ];
     ({ additions, deletions } = diffStats(await run([...args, "--numstat", "-z", "--", ...filePaths]), new Set(filePaths)));
     if (options.includeDiff !== false) {
-      const diffArgs = [...args, "--", ...filePaths];
+      const primaryPaths = !scope ? filePaths.filter((file) => !isLowPriorityDiffPath(file)) : filePaths;
+      const deferredPaths = !scope && primaryPaths.length > 0 ? filePaths.filter((file) => isLowPriorityDiffPath(file)) : [];
+      const diffPaths = deferredPaths.length > 0 ? primaryPaths : filePaths;
+      const diffArgs = [...args, "--", ...diffPaths];
       if (reviewing || !wantsStatus) {
         try {
           const budget = gitReviewDiffBudget(maxOutputBytes);
@@ -590,6 +599,11 @@ async function reviewWorkspace(
         }
       } else {
         diff = redactSensitiveText((await run(diffArgs)).toString("utf8").trimEnd());
+      }
+      if (deferredPaths.length > 0) {
+        const listed = deferredPaths.slice(0, 8).join(", ") + (deferredPaths.length > 8 ? `, +${deferredPaths.length - 8} more` : "");
+        const note = `[Deferred low-priority diff previews (${deferredPaths.length}): ${listed}. Pass path="<file>" to inspect.]`;
+        diff = diff ? `${diff}\n\n${note}` : note;
       }
     }
   }

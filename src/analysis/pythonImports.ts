@@ -2,7 +2,7 @@ import path from "node:path";
 import type { InventoryFile } from "./types.js";
 
 type ImportTarget = { target: string; confidence: "strong" | "inferred"; source: string };
-type PythonImport = { module: string[]; levels: number; members: string[] };
+export type PythonImport = { module: string[]; levels: number; members: string[] };
 type Resolution = { targets: string[]; packageDir?: string };
 
 const identifier = /^[\p{XID_Start}_][\p{XID_Continue}]*$/u;
@@ -179,7 +179,15 @@ function parseImport(tokens: string[]): PythonImport[] {
   return index === tokens.length ? [{ module, levels, members }] : [];
 }
 
-export function pythonImportResolver(inventory: InventoryFile[]): (fromPath: string, source: string) => ImportTarget[] {
+export function parsePythonImports(source: string): PythonImport[] {
+  const parsed: PythonImport[] = [];
+  for (const statement of importStatements(source)) {
+    for (const item of parseImport(statement)) parsed.push(item);
+  }
+  return parsed;
+}
+
+export function resolvePythonImportsFromParsed(inventory: InventoryFile[]): (fromPath: string, parsed: readonly PythonImport[]) => ImportTarget[] {
   const files = new Set(inventory.filter((file) => file.language === "python" && !file.generated).map((file) => file.path));
   const directories = new Set<string>();
   for (const file of files) {
@@ -204,7 +212,7 @@ export function pythonImportResolver(inventory: InventoryFile[]): (fromPath: str
     return { targets, packageDir: dir };
   }
 
-  return (fromPath, source) => {
+  return (fromPath, parsed) => {
     const imports = new Map<string, ImportTarget>();
     const add = (target: string, confidence: ImportTarget["confidence"]) => {
       if (target === fromPath || imports.get(target)?.confidence === "strong") return;
@@ -216,24 +224,27 @@ export function pythonImportResolver(inventory: InventoryFile[]): (fromPath: str
     };
     const packageParts = fromPath.split("/").slice(0, -1);
     const sourceRootDepth = packageParts[0] === "src" && !files.has("src/__init__.py") ? 1 : 0;
-    for (const statement of importStatements(source)) {
-      for (const { module, levels, members } of parseImport(statement)) {
-        let base: Resolution | undefined;
-        if (levels > 0) {
-          if (levels > packageParts.length - sourceRootDepth) continue;
-          base = resolve(packageParts.slice(0, packageParts.length - levels + 1).join("/"), module);
-        } else {
-          const roots = ["", "src"].filter((root) => resolve(root, module.slice(0, 1)));
-          if (roots.length === 1) base = resolve(roots[0], module);
-        }
-        if (!base) continue;
-        for (const target of base.targets) add(target, "strong");
-        if (!base.packageDir) continue;
-        for (const member of members) {
-          for (const target of resolve(base.packageDir, [member])?.targets ?? []) add(target, "inferred");
-        }
+    for (const { module, levels, members } of parsed) {
+      let base: Resolution | undefined;
+      if (levels > 0) {
+        if (levels > packageParts.length - sourceRootDepth) continue;
+        base = resolve(packageParts.slice(0, packageParts.length - levels + 1).join("/"), module);
+      } else {
+        const roots = ["", "src"].filter((root) => resolve(root, module.slice(0, 1)));
+        if (roots.length === 1) base = resolve(roots[0], module);
+      }
+      if (!base) continue;
+      for (const target of base.targets) add(target, "strong");
+      if (!base.packageDir) continue;
+      for (const member of members) {
+        for (const target of resolve(base.packageDir, [member])?.targets ?? []) add(target, "inferred");
       }
     }
     return [...imports.values()];
   };
+}
+
+export function pythonImportResolver(inventory: InventoryFile[]): (fromPath: string, source: string) => ImportTarget[] {
+  const resolveParsed = resolvePythonImportsFromParsed(inventory);
+  return (fromPath, source) => resolveParsed(fromPath, parsePythonImports(source));
 }

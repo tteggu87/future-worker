@@ -200,3 +200,101 @@ test('safe bash allows allowlisted commands and blocks arbitrary shell commands'
     assert.equal(blocked.isError, true);
   });
 });
+
+test('inspect_workspace summary mode, late import resolution, prioritized git diff, and write secret diagnostics', async () => {
+  await withServer(({ root }) => ({
+    root, write: true, bashFull: false
+  }), async ({ client, root }) => {
+    const listed = await call(client, 'list_workspaces');
+    const workspace_id = listed.structuredContent.available_roots[0].workspace_id;
+
+    // 1. Summary mode skips extraction completely
+    const summary = await call(client, 'inspect_workspace', { workspace_id, detail: 'summary' });
+    assert.equal(summary.isError, undefined);
+    assert.equal(summary.structuredContent.coverage.analyzedFiles, 0);
+    assert.equal(summary.structuredContent.symbols.length, 0);
+    assert.equal(summary.structuredContent.relationships.length, 0);
+    assert.ok(summary.structuredContent.areas.length > 0);
+    assert.ok(summary.structuredContent.languages.includes('typescript'));
+
+    // 2. Late import resolution with cached unchanged importer
+    await writeFile(
+      join(root, 'src', 'late.ts'),
+      'import { greet } from "./lateTarget.js";\nexport const msg = greet();\n'
+    );
+    const beforeTarget = await call(client, 'inspect_workspace', { workspace_id, detail: 'full' });
+    assert.equal(beforeTarget.isError, undefined);
+    assert.equal(
+      beforeTarget.structuredContent.relationships.some(r => r.from === 'src/late.ts' && r.to === 'src/lateTarget.ts'),
+      false
+    );
+    // Add target without modifying src/late.ts (which stays cached in fileExtractionCache)
+    await writeFile(join(root, 'src', 'lateTarget.ts'), 'export function greet() { return "hi"; }\n');
+    const afterTarget = await call(client, 'inspect_workspace', { workspace_id, detail: 'full' });
+    assert.equal(afterTarget.isError, undefined);
+    assert.ok(
+      afterTarget.structuredContent.relationships.some(r => r.from === 'src/late.ts' && r.to === 'src/lateTarget.ts')
+    );
+
+    // 3. Prioritized git diff defers lockfile previews while keeping --numstat and honoring explicit path
+    await writeFile(join(root, 'package-lock.json'), '{"lockfileVersion":3,"packages":{}}\n');
+    execFileSync('git', ['add', 'package-lock.json'], { cwd: root, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'Add lockfile'], { cwd: root, stdio: 'ignore' });
+    await writeFile(join(root, 'package-lock.json'), '{"lockfileVersion":3,"packages":{"demo":{"version":"1.0.0"}}}\n');
+    await writeFile(join(root, 'src', 'math.ts'), 'export function add(a: number, b: number) {\n  return a + b + 42;\n}\n');
+
+    const prioritizedDiff = await call(client, 'git', { workspace_id, include: ['diff'] });
+    assert.equal(prioritizedDiff.isError, undefined);
+    assert.match(prioritizedDiff.content[0].text, /return a \+ b \+ 42;/);
+    assert.match(prioritizedDiff.content[0].text, /Deferred low-priority diff previews \(1\): package-lock\.json/);
+    assert.equal(prioritizedDiff.content[0].text.includes('"version":"1.0.0"'), false);
+
+    const explicitLockDiff = await call(client, 'git', { workspace_id, include: ['diff'], path: 'package-lock.json' });
+    assert.equal(explicitLockDiff.isError, undefined);
+    assert.match(explicitLockDiff.content[0].text, /"version":"1\.0\.0"/);
+    assert.equal(explicitLockDiff.content[0].text.includes('Deferred low-priority diff previews'), false);
+
+    // 4. write secret-guard reports (path:line, rule) without leaking the secret value
+    const fakeSecret = ['sk', 'writetest1234567890'].join('-');
+    const blockedWrite = await call(client, 'write', {
+      workspace_id,
+      path: 'src/secret-check.ts',
+      content: `const safe = 1;\nconst leak = "${fakeSecret}";\n`
+    });
+    assert.equal(blockedWrite.isError, true);
+    assert.match(blockedWrite.content[0].text, /Secret-looking content is blocked from write \(src\/secret-check\.ts:2, rule: openai_key\)/);
+    assert.equal(blockedWrite.content[0].text.includes(fakeSecret), false);
+
+    // 5. Relationship-only request must not poison the full-mode cache (P0 regression)
+    const relOnly = await call(client, 'inspect_workspace', {
+      workspace_id,
+      include_symbols: false,
+      include_relationships: true
+    });
+    assert.equal(relOnly.isError, undefined);
+    assert.equal(relOnly.structuredContent.symbols.length, 0);
+    assert.equal(relOnly.structuredContent.coverage.symbolCount, 0);
+    assert.ok(relOnly.structuredContent.relationships.length > 0);
+
+    const fullAfterRelOnly = await call(client, 'inspect_workspace', { workspace_id, detail: 'full' });
+    assert.equal(fullAfterRelOnly.isError, undefined);
+    assert.ok(fullAfterRelOnly.structuredContent.symbols.some(s => s.name === 'add'));
+    assert.ok(fullAfterRelOnly.structuredContent.coverage.symbolCount > 0);
+
+    // 6. Warm summary after full inspection must preserve summary coverage semantics (P1 regression)
+    const warmSummary = await call(client, 'inspect_workspace', { workspace_id, detail: 'summary' });
+    assert.equal(warmSummary.isError, undefined);
+    assert.equal(warmSummary.structuredContent.symbols.length, 0);
+    assert.equal(warmSummary.structuredContent.relationships.length, 0);
+    assert.equal(warmSummary.structuredContent.coverage.analyzedFiles, 0);
+    assert.equal(warmSummary.structuredContent.coverage.scannedBytes, 0);
+    assert.equal(warmSummary.structuredContent.coverage.symbolCount, 0);
+    assert.equal(warmSummary.structuredContent.coverage.relationshipCount, 0);
+
+    // 7. Text-intent structured search reports actual scanned files & bytes (P1 regression)
+    const textSearch = await call(client, 'search', { workspace_id, query: 'return', intent: 'text' });
+    assert.equal(textSearch.isError, undefined);
+    assert.ok(textSearch.structuredContent.analysis.coverage.analyzedFiles > 0);
+    assert.ok(textSearch.structuredContent.analysis.coverage.scannedBytes > 0);
+  });
+});

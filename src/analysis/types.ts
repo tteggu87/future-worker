@@ -40,6 +40,8 @@ export interface InventoryFile {
   path: string;
   bytes: number;
   modifiedMs: number;
+  changedMs?: number;
+  identity?: string;
   language: AnalysisLanguage;
   role: AnalysisFileRole;
   generated: boolean;
