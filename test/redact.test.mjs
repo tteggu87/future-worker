@@ -37,3 +37,26 @@ test('token field references and public OAuth methods and pagination cursors sta
     assert.equal(redactSensitiveText(text), text);
   }
 });
+
+test('known safe call expressions in token assignments stay readable while real or quoted credentials stay masked', () => {
+  const safeCalls = [
+    'SECRET_TOKEN = re.compile(r"\\w+")',
+    'FEATURE_TABLE_TOKEN = re.compile(r"\\|")',
+    'API_TOKEN = os.getenv("API_TOKEN")',
+    'API_TOKEN = os.environ.get("API_TOKEN")'
+  ];
+  for (const text of safeCalls) {
+    assert.equal(hasSecretValue(text), false);
+    assert.equal(redactSensitiveText(text), text);
+  }
+
+  const syntheticKey = ['sk', 'test1234567890'].join('-');
+  assert.equal(hasSecretValue(`SECRET_TOKEN = re.compile("${syntheticKey}")`), true);
+  assert.equal(
+    redactSensitiveText(`SECRET_TOKEN = re.compile("${syntheticKey}")`),
+    `SECRET_TOKEN = re.compile("${mask}")`
+  );
+  assert.equal(hasSecretValue('CONNECTOR_TOKEN="re.compile"'), true);
+  assert.equal(redactSensitiveText('CONNECTOR_TOKEN="re.compile"'), `CONNECTOR_TOKEN=${mask}`);
+  assert.equal(hasSecretValue('API_TOKEN = opaqueval123(arg)'), true);
+});

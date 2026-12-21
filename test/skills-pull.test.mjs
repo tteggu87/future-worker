@@ -468,3 +468,50 @@ test('OAuth binding separation: enabling or changing --skills-dir preserves exis
     );
   }
 });
+
+test('Global skills accept Retina @2x assets, _meta folders, and re.compile scripts while still excluding @-prefixed private files', async t => {
+  const { loadPublishedSkills } = await import('../dist/extensions/skillsCatalog.js');
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'fw-skills-retina-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const ws = path.join(dir, 'ws');
+  const skillsDir = path.join(dir, 'skills');
+  await mkdir(ws);
+  await mkdir(path.join(skillsDir, 'retina-skill', 'assets', '_meta'), { recursive: true });
+  await mkdir(path.join(skillsDir, 'retina-skill', 'scripts'), { recursive: true });
+  await writeFile(
+    path.join(skillsDir, 'retina-skill', 'SKILL.md'),
+    '---\nname: retina-skill\ndescription: Skill with Retina assets and regex helpers.\n---\n# Retina\n'
+  );
+  await writeFile(path.join(skillsDir, 'retina-skill', 'assets', 'hero@2x.png'), Buffer.from('89504e470d0a1a0a', 'hex'));
+  await writeFile(path.join(skillsDir, 'retina-skill', 'assets', 'preview-loop.mp4'), Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0xff]));
+  await writeFile(path.join(skillsDir, 'retina-skill', 'assets', '_meta', 'index.md'), '# Meta\n');
+  const secKey = ['SECRET', 'TOKEN'].join('_');
+  const compileFn = ['re', 'compile'].join('.');
+  await writeFile(
+    path.join(skillsDir, 'retina-skill', 'scripts', 'helper.py'),
+    `import re\n${secKey} = ${compileFn}(r"\\w+")\n`
+  );
+
+  await mkdir(path.join(skillsDir, 'private-at-skill'), { recursive: true });
+  await writeFile(
+    path.join(skillsDir, 'private-at-skill', 'SKILL.md'),
+    '---\nname: private-at-skill\ndescription: Skill with private @ file excluded.\n---\n'
+  );
+  await writeFile(path.join(skillsDir, 'private-at-skill', 'secret@prod.txt'), 'not allowed\n');
+
+  const catalog = loadPublishedSkills({
+    allowedRoots: [ws],
+    blockedGlobs: [],
+    skillsDir
+  });
+  const listed = catalog.list().skills;
+  assert.deepEqual(listed.map(s => s.frontmatter.name), ['private-at-skill', 'retina-skill']);
+  assert.equal(catalog.warnings.length, 0);
+  const retina = listed.find(s => s.frontmatter.name === 'retina-skill');
+  assert.ok(retina.resources.some(r => r.uri.endsWith('/assets/hero@2x.png')));
+  assert.equal(retina.resources.some(r => r.uri.endsWith('/assets/preview-loop.mp4')), false);
+  assert.ok(retina.resources.some(r => r.uri.endsWith('/assets/_meta/index.md')));
+  assert.ok(retina.resources.some(r => r.uri.endsWith('/scripts/helper.py')));
+  const priv = listed.find(s => s.frontmatter.name === 'private-at-skill');
+  assert.equal(priv.resources.some(r => r.uri.includes('secret@prod.txt')), false);
+});

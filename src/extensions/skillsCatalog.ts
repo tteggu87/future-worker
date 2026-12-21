@@ -17,10 +17,11 @@ const MAX_CACHE_ENTRIES = 64;
 const PAGE_SIZE = 4;
 const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const GLOBAL_SKILL_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-const SAFE_SEGMENT = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/;
-const PRIVATE_NAME = /^(?:node_modules|credentials(?:[._-]|$)|secrets?(?:[._-]|$)|id_(?:rsa|ed25519)(?:[._-]|$))|\.(?:key|pem|p12|pfx|kdbx)$/i;
+const SAFE_SEGMENT = /^[A-Za-z0-9_][A-Za-z0-9_.@-]{0,127}$/;
+const PRIVATE_NAME = /^(?:node_modules|credentials(?:[._@-]|$)|secrets?(?:[._@-]|$)|id_(?:rsa|ed25519)(?:[._@-]|$))|\.(?:key|pem|p12|pfx|kdbx)$/i;
 const GLOBAL_CACHE_NAME = /^(?:__pycache__|venv|dist|build|coverage)$/i;
 const GLOBAL_CACHE_EXT = /\.(?:pyc|pyo)$/i;
+const GLOBAL_SKIPPED_MEDIA_EXT = /\.(?:mp4|mov|webm|mkv|avi|mp3|wav|ogg|woff2?|ttf|otf|pdf|zip)$/i;
 const UTF8 = { fatal: true, ignoreBOM: true };
 
 type CatalogConfig = Pick<WorkspaceConfig,
@@ -374,7 +375,7 @@ function snapshotGlobalSkill(
       for (let child = directoryHandle.readSync(); child; child = directoryHandle.readSync()) {
         if (++visited > MAX_SKILL_FILES * 4) throw new Error("Skill directory exceeds entry limit");
         if (child.name.startsWith(".") || PRIVATE_NAME.test(child.name) || GLOBAL_CACHE_NAME.test(child.name)) continue;
-        if (!child.isDirectory() && GLOBAL_CACHE_EXT.test(child.name)) continue;
+        if (!child.isDirectory() && (GLOBAL_CACHE_EXT.test(child.name) || GLOBAL_SKIPPED_MEDIA_EXT.test(child.name))) continue;
         const subpath = subdir ? subdir + "/" + child.name : child.name;
         if (!SAFE_SEGMENT.test(child.name) || subpath.length > 512) throw new Error("Unsupported skill file path");
         if (child.isDirectory()) { visit(subpath, depth + 1); continue; }

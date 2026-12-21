@@ -24,6 +24,7 @@ const EXAMPLES = new Set([
   "sk-..."
 ]);
 const ENV_REFERENCE = /^(?:process\.env\.|import\.meta\.env\.)[A-Za-z_][A-Za-z0-9_]*$/;
+const SAFE_TOKEN_CALL_EXPRS = new Set(["re.compile", "os.getenv", "os.environ.get"]);
 const OAUTH_AUTH_METHOD_FIELD = /^(["']?)token_endpoint_auth_method\1\s*:\s*$/;
 const OAUTH_AUTH_METHOD_VALUE = /^(["'`])client_secret_(?:post|basic)\1$/;
 type SecretRule = { pattern: RegExp; kind: "literal" | "example" | "assignment" | "field" };
@@ -67,6 +68,7 @@ function* secretRanges(text: string): Generator<{ start: number; end: number }, 
         if (/^\s*(?:export\s+)?(?:const|let|var)\s+$/.test(text.slice(lineStart, index))) continue;
       }
       let end = index + match[0].length;
+      if (pattern === TOKEN_ASSIGNMENT_PATTERN && SAFE_TOKEN_CALL_EXPRS.has(value) && text[end] === "(") continue;
       if (kind === "field" && isPublicOAuthAuthMethod(text, index, end, prefix, value)) continue;
       if (reference || (kind !== "literal" && isExample(value))) {
         const next = text[end];
