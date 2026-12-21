@@ -119,7 +119,7 @@ export async function inspectWorkspace(
   }
 
   const extraction = mode === "summary"
-    ? { files: [], analyzedFiles: 0, scannedBytes: 0, truncated: false, warnings: [] as string[] }
+    ? { files: [], analyzedFiles: 0, scannedBytes: 0, truncated: false, skippedFiles: 0, warnings: [] as string[] }
     : await extractWorkspaceFiles(config, guard, workspace, inventory.files, { includeImports: mode === "full" });
   // Always populate canonical symbols for mode === "full" so the full cache entry is never poisoned.
   const canonicalSymbols = mode === "summary" ? [] : extraction.files.flatMap((file) => file.symbols).slice(0, limits.maxSymbols);
@@ -156,7 +156,9 @@ export async function inspectWorkspace(
     fingerprint: inventory.fingerprint,
     cache: { hit: false, key }
   };
-  setCachedWorkspaceAnalysis(key, canonical);
+  if (extraction.skippedFiles === 0) {
+    setCachedWorkspaceAnalysis(key, canonical);
+  }
   return projectAnalysis(canonical, {
     includeSymbols,
     includeRelationships,
@@ -224,7 +226,8 @@ export async function searchWorkspaceStructured(
     byLine.set(symbol.line, symbol);
     definitionsByPath.set(symbol.path, byLine);
   }
-  let searchBudgetReached = false;
+  let selectionBudgetReached = false;
+  let scanBudgetReached = false;
   let candidateLimitReached = false;
   let skippedFiles = 0;
 
@@ -234,7 +237,7 @@ export async function searchWorkspaceStructured(
     if (file.generated || (!options.includeTests && file.role === "test")) continue;
     if (!inScope(file.path) && !(options.includeTests && file.role === "test")) continue;
     if (eligibleFiles.length >= limits.maxAnalyzedFiles || estimatedBytes + file.bytes > limits.maxScannedBytes) {
-      searchBudgetReached = true;
+      selectionBudgetReached = true;
       break;
     }
     estimatedBytes += file.bytes;
@@ -302,7 +305,7 @@ export async function searchWorkspaceStructured(
       const found = perFileMatches[i];
       if (!found) continue;
       if (scannedBytes + perFileBytes[i]! > limits.maxScannedBytes) {
-        searchBudgetReached = true;
+        scanBudgetReached = true;
         break;
       }
       scannedBytes += perFileBytes[i]!;
@@ -316,9 +319,10 @@ export async function searchWorkspaceStructured(
       }
       if (candidateLimitReached) break;
     }
-    if (searchBudgetReached || candidateLimitReached) break;
+    if (scanBudgetReached || candidateLimitReached) break;
   }
 
+  const searchBudgetReached = selectionBudgetReached || scanBudgetReached;
   if (searchBudgetReached) warnings.push("Grouped search reached its configured file or byte limit.");
   if (skippedFiles) warnings.push(`Grouped search skipped ${skippedFiles} file${skippedFiles === 1 ? "" : "s"} that changed or became unreadable during analysis.`);
 

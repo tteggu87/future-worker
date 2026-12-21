@@ -296,5 +296,16 @@ test('inspect_workspace summary mode, late import resolution, prioritized git di
     assert.equal(textSearch.isError, undefined);
     assert.ok(textSearch.structuredContent.analysis.coverage.analyzedFiles > 0);
     assert.ok(textSearch.structuredContent.analysis.coverage.scannedBytes > 0);
+
+    // 8. Selection budget truncation must not stop structured search after the first 32-file batch
+    for (let i = 0; i < 45; i += 1) {
+      await writeFile(
+        join(root, 'src', `batch_${String(i).padStart(2, '0')}.ts`),
+        i === 40 ? 'export const needle = "FOUND_AFTER_BATCH_1";\n' : `export const filler_${i} = ${i};\n`
+      );
+    }
+    const beyondBatch = await call(client, 'search', { workspace_id, query: 'FOUND_AFTER_BATCH_1', intent: 'text' });
+    assert.equal(beyondBatch.isError, undefined);
+    assert.ok(beyondBatch.structuredContent.analysis.matches.some(m => m.path === 'src/batch_40.ts'));
   });
 });

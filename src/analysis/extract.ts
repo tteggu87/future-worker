@@ -141,7 +141,7 @@ export async function extractWorkspaceFiles(
   workspace: Workspace,
   inventoryFiles: InventoryFile[],
   options: { includeImports?: boolean } = {}
-): Promise<{ files: ExtractedFile[]; analyzedFiles: number; scannedBytes: number; truncated: boolean; warnings: string[] }> {
+): Promise<{ files: ExtractedFile[]; analyzedFiles: number; scannedBytes: number; truncated: boolean; skippedFiles: number; warnings: string[] }> {
   const limits = config.analysisLimits ?? DEFAULT_ANALYSIS_LIMITS;
   const includeImports = options.includeImports !== false;
   const eligible: InventoryFile[] = [];
@@ -189,16 +189,48 @@ export async function extractWorkspaceFiles(
       const file = eligible[idx]!;
       try {
         const resolved = guard.resolve(workspace, file.path);
-        const text = await fsp.readFile(resolved.absPath, "utf8");
+        const handle = await fsp.open(resolved.absPath, "r");
+        let text: string;
+        let statAfter: Awaited<ReturnType<typeof handle.stat>>;
+        try {
+          const statBefore = await handle.stat();
+          if (!statBefore.isFile()) {
+            skippedFiles += 1;
+            continue;
+          }
+          text = await handle.readFile("utf8");
+          statAfter = await handle.stat();
+          if (
+            statBefore.size !== statAfter.size ||
+            statBefore.mtimeMs !== statAfter.mtimeMs ||
+            statBefore.ctimeMs !== statAfter.ctimeMs ||
+            statBefore.dev !== statAfter.dev ||
+            statBefore.ino !== statAfter.ino
+          ) {
+            skippedFiles += 1;
+            continue;
+          }
+        } finally {
+          await handle.close();
+        }
         const parsed = parseRawFile(file, text);
         rawResults[idx] = parsed;
-        if (file.identity !== undefined && file.changedMs !== undefined && parsed.actualBytes === file.bytes) {
+        const actualIdentity = `${statAfter.dev}:${statAfter.ino}`;
+        if (
+          file.identity !== undefined &&
+          file.changedMs !== undefined &&
+          statAfter.size === file.bytes &&
+          statAfter.mtimeMs === file.modifiedMs &&
+          statAfter.ctimeMs === file.changedMs &&
+          actualIdentity === file.identity &&
+          parsed.actualBytes === statAfter.size
+        ) {
           const weight = 1 + parsed.symbols.length + parsed.specifiers.length + parsed.pythonImports.length;
           setCachedFileExtraction(`${workspace.root}\0${file.path}`, {
-            bytes: file.bytes,
-            modifiedMs: file.modifiedMs,
-            changedMs: file.changedMs,
-            identity: file.identity,
+            bytes: statAfter.size,
+            modifiedMs: statAfter.mtimeMs,
+            changedMs: statAfter.ctimeMs,
+            identity: actualIdentity,
             parserVersion: EXTRACTION_PARSER_VERSION,
             weight,
             data: parsed
@@ -263,6 +295,7 @@ export async function extractWorkspaceFiles(
     analyzedFiles: extracted.length,
     scannedBytes,
     truncated: sourceBudgetReached || symbolBudgetReached || skippedFiles > 0,
+    skippedFiles,
     warnings
   };
 }
