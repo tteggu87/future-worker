@@ -3,14 +3,13 @@ import { z } from "zod";
 import { invalidateWorkspaceAnalysis } from "../analysis/index.js";
 import { CODEX_TASK_JOB_ID, codexTaskInputSchema, type GeminiCodexTasks } from "../extensions/geminiCodexTasks.js";
 import { GEMINI_DEFAULT_WAIT_MS } from "../extensions/geminiJobQueue.js";
-import { geminiJobStatusSchema } from "../extensions/geminiJobState.js";
 import { applyGeminiCandidateChanges } from "../extensions/geminiPatch.js";
 import { gitCommitMessage } from "../extensions/gitPublication.js";
 import { sha256 } from "../fsOps.js";
 import { WorkspaceError } from "../guard.js";
 import type { CheckpointJournal } from "./checkpoint.js";
 import {
-  HANDOFF_WRITE_ANNOTATIONS, LOCAL_WRITE_ANNOTATIONS, READ_ONLY_ANNOTATIONS, WORKSPACE_ID_DESCRIPTION, textResult,
+  HANDOFF_WRITE_ANNOTATIONS, LOCAL_WRITE_ANNOTATIONS, WORKSPACE_ID_DESCRIPTION, textResult,
   type RegisterTool, type WorkspaceToolContext
 } from "./contracts.js";
 import { assertWriteToolAllowed } from "./files.js";
@@ -31,8 +30,8 @@ function duration(milliseconds: number): string {
 export function codexTaskResult(job: Task, waitLimit: number) {
   const waitMs = Math.min(waitLimit, GEMINI_DEFAULT_WAIT_MS);
   const nextPoll = isPending(job) ? {
-    tool: "get_workspace_job",
-    arguments: { workspace_id: job.workspace_id, job_id: job.job_id, wait_ms: waitMs },
+    tool: "workspace_job",
+    arguments: { action: "get", workspace_id: job.workspace_id, job_id: job.job_id, wait_ms: waitMs },
     ...(waitMs === 0 && { delay_ms: GEMINI_DEFAULT_WAIT_MS })
   } : undefined;
   const { changes, publication, ...status } = job;
@@ -62,7 +61,7 @@ export function codexTaskResult(job: Task, waitLimit: number) {
     validation && `Independent candidate validation: ${validation.status}${validation.preset ? " (" + validation.preset + ")" : ""}`,
     validation?.output,
     files && `Candidate changes: ${files.length ? files.map(file => file.action + " " + file.path).join(", ") : "none"}.`,
-    nextPoll && `Continue with ${nextPoll.tool} using workspace_id=${job.workspace_id} and job_id=${job.job_id}, including after reconnecting. ` +
+    nextPoll && `Continue with ${nextPoll.tool} using action='get', workspace_id=${job.workspace_id} and job_id=${job.job_id}, including after reconnecting. ` +
       (waitMs ? `Pass wait_ms=${waitMs} to wait up to ${waitMs} ms for completion.` : `Wait ${nextPoll.delay_ms} ms before requesting status again.`),
     publication?.status === "applied" && `Publication: applied ${publication.applied_files} file(s).`,
     publication?.status === "applied" && publication.checkpoint_id && `Checkpoint ID: ${publication.checkpoint_id}`,
@@ -75,7 +74,7 @@ export function codexTaskResult(job: Task, waitLimit: number) {
 
 export function registerCodexTaskTools(
   register: RegisterTool, { config, guard, workspaces }: WorkspaceToolContext, tasks: GeminiCodexTasks,
-  checkpointStore?: CheckpointJournal, requestSignal?: AbortSignal, listJobs = true
+  checkpointStore?: CheckpointJournal, requestSignal?: AbortSignal
 ): void {
   const wait_ms = waitMilliseconds(tasks.waitLimit);
   if (tasks.hasGitPublish) register("git_publish", {
@@ -99,29 +98,9 @@ export function registerCodexTaskTools(
     ].filter(Boolean).join("\n");
     return textResult(text, { workspace_id: workspace.id, job_id: args.job_id, ...receipt });
   });
-  if (listJobs) register("list_workspace_jobs", {
-    title: "Find Recent Codex Jobs",
-    description: "Recover a coding job ID in a new conversation. List retained implementation jobs for this workspace, newest submission first, then open the selected ID with get_workspace_job.",
-    annotations: READ_ONLY_ANNOTATIONS,
-    inputSchema: {
-      workspace_id: z.string().min(1).describe(WORKSPACE_ID_DESCRIPTION),
-      status: geminiJobStatusSchema.optional().describe("Return only jobs in this state."),
-      limit: z.int().min(1).max(20).optional().describe("Number of recent jobs to return, up to 20. Defaults to 10.")
-    }
-  }, async (args) => {
-    const workspace = workspaces.getWorkspace(args.workspace_id);
-    assertWriteToolAllowed(config, "", workspace, checkpointStore);
-    const jobs = tasks.recent(workspace, args.limit ?? 10, args.status);
-    const text = jobs.length ? [
-      `Recent Codex jobs in workspace ${workspace.id}, newest first:`,
-      ...jobs.map(job => `${job.created_at}  ${job.status}  ${job.job_id}`),
-      "Use get_workspace_job with this workspace_id and the matching job_id to continue."
-    ].join("\n") : `No matching retained Codex jobs in workspace ${workspace.id}.`;
-    return textResult(text, { workspace_id: workspace.id, jobs });
-  });
   register("run_codex_task", {
     title: "Delegate Implementation to Codex",
-    description: "Submit Gemini's final implementation plan to a local Codex worker. Omit wait_ms to receive the job ID immediately, then use get_workspace_job for progress, changes, sip findings and validation. If the submission response is lost, retry the identical task with the same operation_id. Override model and reasoning_effort independently. For revisions send the original plan, parent_job_id and Gemini's feedback.",
+    description: "Submit Gemini's final implementation plan to a local Codex worker. Omit wait_ms to receive the job ID immediately, then use workspace_job (action='get') for progress, changes, sip findings and validation. If the submission response is lost, retry the identical task with the same operation_id. Override model and reasoning_effort independently. For revisions send the original plan, parent_job_id and Gemini's feedback.",
     annotations: { ...HANDOFF_WRITE_ANNOTATIONS, openWorldHint: true },
     inputSchema: { ...codexTaskInputSchema.shape, wait_ms }
   }, async (args, signal) => {
@@ -130,7 +109,7 @@ export function registerCodexTaskTools(
     assertWriteToolAllowed(config, "", workspace, checkpointStore);
     const submitted = await tasks.submit(workspace, input);
     if (!("job_id" in submitted)) {
-      return textResult(jobSubmissionText(submitted, "Codex task", "get_workspace_job"), { ...submitted });
+      return textResult(jobSubmissionText(submitted, "Codex task", "workspace_job (action='get')"), { ...submitted });
     }
     const job = waitMs && isPending(submitted)
       ? { ...await tasks.wait(workspace, submitted.job_id, waitMs, waitSignal(requestSignal, signal)), ...(submitted.duplicate && { duplicate: true as const }) }
@@ -160,7 +139,7 @@ export function registerCodexTaskTools(
     if (job.publication?.status === "applied") {
       if (dryRun) return codexTaskResult(job, tasks.waitLimit);
       if (!args.preview_sha256 || sha256(args.preview_sha256) !== job.publication.confirmation_sha256) {
-        throw new WorkspaceError("This proposal has already been applied. Use get_workspace_job to read its receipt.", "invalid_confirmation");
+        throw new WorkspaceError("This proposal has already been applied. Use workspace_job (action='get') to read its receipt.", "invalid_confirmation");
       }
       const { confirmation_sha256: _confirmation, ...receipt } = job.publication;
       return textResult([`Codex task already applied: ${receipt.applied_files} file(s). Job ID: ${job.job_id}`,

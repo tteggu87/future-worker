@@ -20,7 +20,7 @@ import { registerCodexTaskTools } from "./tools/codexTasks.js";
 import { READ_ONLY_ANNOTATIONS, type RegisterTool, type ToolHandler } from "./tools/contracts.js";
 import { registerGeminiDebateTools } from "./tools/debate.js";
 import { registerFileMutationTools, registerReadTool } from "./tools/files.js";
-import { registerGeminiJobTools, registerGeminiReviewApplyTool } from "./tools/geminiJobs.js";
+import { registerGeminiJobTools, registerGeminiReviewApplyTool, registerWorkspaceJobTool } from "./tools/geminiJobs.js";
 import { registerGitTools } from "./tools/git.js";
 import { registerVisualQaTools } from "./tools/visualQa.js";
 import { registerWorkspaceTools } from "./tools/workspace.js";
@@ -134,9 +134,10 @@ export function createFutureWorkerServer(options: ServerOptions): McpServer {
   const server = new McpServer({ name: "Future Worker", version: metadata.version }, {
     instructions: [
       "Use list_workspaces to find available workspace IDs and permissions. Use open_workspace, tree, search, inspect_workspace, and git to explore.",
-      "Use read with path or files. Large previews sample head, middle and tail. Focus with around_line, ranges or mode (lines, outline, overview, head, middle, tail). For edits, pass the full-file SHA-256 from read to edit, write, or apply_patch.",
-      "If checkpoint tools are available, use checkpoint_list and checkpoint_restore (dry_run first) to roll back protected writes.",
-      "If run_visual_qa is available, use it to publish screenshots to Google Drive and get_latest_visual_qa for the latest run."
+      "Use read with path or files. Large previews sample head, middle and tail. Focus with around_line, ranges or mode (lines, outline, overview, head, middle, tail). For edits, pass the full-file SHA-256 from read to write or apply_patch.",
+      "If checkpoint is available, use action='list' and action='restore' (dry_run first) to roll back protected writes.",
+      "If visual_qa is available, use action='run' to publish screenshots to Google Drive and action='latest' for the latest run.",
+      "If workspace_job is available, use action='list', action='get', or action='cancel' to track or manage background jobs."
     ].join(" ")
   });
 
@@ -216,37 +217,32 @@ export function createFutureWorkerServer(options: ServerOptions): McpServer {
   const visualQaRunner = options.visualQaRunner;
   const codexTasks = options.write ? options.codexTasks : undefined;
   const vmJobs = options.vmJobs;
-  const usesUnifiedJobPolling = Boolean(vmJobs || codexTasks || options.hasExternalJobPolling);
+  const registerUnifiedJobTool = Boolean(vmJobs || codexTasks || (visualQaRunner && !options.hasExternalJobPolling));
 
   if (options.codexDebate) {
     registerGeminiDebateTools(register, workspaces, options.codexDebate, options.requestSignal);
   }
 
   if (codexTasks) {
-    registerCodexTaskTools(register, toolCtx, codexTasks, checkpointStore, options.requestSignal, !visualQaRunner);
+    registerCodexTaskTools(register, toolCtx, codexTasks, checkpointStore, options.requestSignal);
   }
 
   if (visualQaRunner) {
-    registerVisualQaTools(
-      register,
-      workspaces,
-      visualQaRunner,
-      options.requestSignal,
-      codexTasks ? (ws, limit, status) => codexTasks.recent(ws, limit, status) : () => [],
-      { registerStandaloneJobPolling: !usesUnifiedJobPolling }
-    );
+    registerVisualQaTools(register, workspaces, visualQaRunner, options.requestSignal);
   }
 
-  if (vmJobs || codexTasks) {
-    registerGeminiJobTools(
-      register,
-      workspaces,
-      vmJobs,
-      Boolean(options.allowGuestCommand),
-      options.requestSignal,
-      codexTasks,
-      visualQaRunner
-    );
+  if (vmJobs) {
+    registerGeminiJobTools(register, workspaces, vmJobs, Boolean(options.allowGuestCommand), options.requestSignal);
+  }
+
+  if (registerUnifiedJobTool) {
+    registerWorkspaceJobTool(register, toolCtx, {
+      jobs: vmJobs,
+      tasks: codexTasks,
+      visualQa: visualQaRunner,
+      checkpointStore,
+      requestSignal: options.requestSignal
+    });
   }
 
   if (vmJobs && options.write) {

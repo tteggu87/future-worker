@@ -135,7 +135,7 @@ test('a single OAuth grant follows explicit workspace updates and keeps per-proj
     return result.structuredContent.checkpoint_id;
   };
   const checkHistory = async (call, workspace_id, id) => {
-    const list = await call('checkpoint_list', { workspace_id });
+    const list = await call('checkpoint', { workspace_id, action: 'list' });
     assert.deepEqual(list.structuredContent.checkpoints.map(item => item.checkpoint_id), [id]);
   };
   await serve([a], false, async () => {
@@ -175,7 +175,7 @@ test('a single OAuth grant follows explicit workspace updates and keeps per-proj
     const removed = { workspace_id: idA };
     assert.equal((await call('read', { ...removed, path: 'marker.txt' })).isError, true);
     assert.equal((await call('write', { ...removed, path: 'forbidden.txt', content: 'x', overwrite: false })).isError, true);
-    assert.equal((await call('checkpoint_list', removed)).isError, true);
+    assert.equal((await call('checkpoint', { ...removed, action: 'list' })).isError, true);
     assert.equal((await call('open_workspace', { root: a })).isError, true);
   };
   await serve([b], true, () => useClient(local, grant.access, betaOnly));

@@ -125,24 +125,63 @@ test('apply_patch, git status/diff/log/impact, and checkpoint list/restore work 
     assert.match(git.content[0].text, /src\/math\.ts/);
     assert.match(git.content[0].text, /Initial commit/);
 
-    const cpList = await call(client, 'checkpoint_list', { workspace_id });
+    const cpList = await call(client, 'checkpoint', { workspace_id, action: 'list' });
     assert.equal(cpList.isError, undefined);
     assert.equal(cpList.structuredContent.checkpoints.length, 1);
     const cpId = cpList.structuredContent.checkpoints[0].checkpoint_id;
 
-    const preview = await call(client, 'checkpoint_restore', { workspace_id, checkpoint_id: cpId, dry_run: true });
+    // Cross-action validation
+    assert.equal((await call(client, 'checkpoint', { workspace_id, action: 'list', checkpoint_id: cpId })).isError, true);
+    assert.equal((await call(client, 'checkpoint', { workspace_id, action: 'restore' })).isError, true);
+    assert.equal((await call(client, 'checkpoint', { workspace_id, action: 'restore', checkpoint_id: cpId, limit: 5 })).isError, true);
+
+    const preview = await call(client, 'checkpoint', { workspace_id, action: 'restore', checkpoint_id: cpId, dry_run: true });
     assert.equal(preview.isError, undefined);
     assert.equal(preview.structuredContent.dry_run, true);
     assert.match(preview.structuredContent.fingerprint, /^[a-f0-9]{64}$/);
 
-    const restored = await call(client, 'checkpoint_restore', {
+    const restored = await call(client, 'checkpoint', {
       workspace_id,
+      action: 'restore',
       checkpoint_id: cpId,
       dry_run: false,
       preview_fingerprint: preview.structuredContent.fingerprint
     });
     assert.equal(restored.isError, undefined);
     assert.equal(await readFile(join(root, 'src', 'math.ts'), 'utf8'), 'export function add(a: number, b: number) {\n  return a + b;\n}\n');
+
+    // Secret-guard diagnostics report file, 1-based line, and rule without leaking the secret value
+    const fakeSecret = ['sk', 'diagtest1234567890'].join('-');
+    const mathAgain = await call(client, 'read', { workspace_id, path: 'src/math.ts' });
+    const blockedSecret = await call(client, 'apply_patch', {
+      workspace_id,
+      changes: [{
+        path: 'src/math.ts',
+        expected_sha256: mathAgain.structuredContent.sha256,
+        edits: [{ old_text: 'return a + b;', new_text: `return a + b; // ${fakeSecret}` }]
+      }]
+    });
+    assert.equal(blockedSecret.isError, true);
+    assert.match(blockedSecret.content[0].text, /Secret-looking patched content is blocked \(src\/math\.ts:2, rule: openai_key\)/);
+    assert.equal(blockedSecret.content[0].text.includes(fakeSecret), false);
+
+    // Multi-rule ordering reports the earliest line even when a later-declared rule matches first
+    const assignKey = ['api', 'token'].join('_');
+    const fakeAssignVal = ['tok', 'earliestline1234567890'].join('_');
+    const blockedEarliest = await call(client, 'apply_patch', {
+      workspace_id,
+      changes: [{
+        path: 'src/math.ts',
+        expected_sha256: mathAgain.structuredContent.sha256,
+        edits: [{
+          old_text: 'export function add(a: number, b: number) {\n  return a + b;\n}',
+          new_text: `const ${assignKey} = "${fakeAssignVal}";\nexport function add(a: number, b: number) {\n  return a + b; // ${fakeSecret}\n}`
+        }]
+      }]
+    });
+    assert.equal(blockedEarliest.isError, true);
+    assert.match(blockedEarliest.content[0].text, /Secret-looking patched content is blocked \(src\/math\.ts:1, rule: token_assignment\)/);
+    assert.equal(blockedEarliest.content[0].text.includes(fakeAssignVal), false);
   });
 });
 

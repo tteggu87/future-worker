@@ -27,17 +27,17 @@ const ENV_REFERENCE = /^(?:process\.env\.|import\.meta\.env\.)[A-Za-z_][A-Za-z0-
 const SAFE_TOKEN_CALL_EXPRS = new Set(["re.compile", "os.getenv", "os.environ.get"]);
 const OAUTH_AUTH_METHOD_FIELD = /^(["']?)token_endpoint_auth_method\1\s*:\s*$/;
 const OAUTH_AUTH_METHOD_VALUE = /^(["'`])client_secret_(?:post|basic)\1$/;
-type SecretRule = { pattern: RegExp; kind: "literal" | "example" | "assignment" | "field" };
+type SecretRule = { id: string; pattern: RegExp; kind: "literal" | "example" | "assignment" | "field" };
 const SECRET_RULES: SecretRule[] = [
-  { pattern: OPENAI_SECRET_PATTERN, kind: "literal" },
-  { pattern: COMMON_TOKEN_PATTERN, kind: "literal" },
-  { pattern: BEARER_TOKEN_PATTERN, kind: "literal" },
-  { pattern: QUERY_TOKEN_PATTERN, kind: "literal" },
-  { pattern: CLI_TOKEN_PATTERN, kind: "example" },
-  { pattern: TOKEN_ASSIGNMENT_PATTERN, kind: "assignment" },
-  { pattern: TOKEN_FIELD_PATTERN, kind: "field" },
-  { pattern: SECRET_ASSIGNMENT_PATTERN, kind: "assignment" },
-  { pattern: SECRET_FIELD_PATTERN, kind: "field" }
+  { id: "openai_key", pattern: OPENAI_SECRET_PATTERN, kind: "literal" },
+  { id: "provider_token", pattern: COMMON_TOKEN_PATTERN, kind: "literal" },
+  { id: "bearer_token", pattern: BEARER_TOKEN_PATTERN, kind: "literal" },
+  { id: "query_token", pattern: QUERY_TOKEN_PATTERN, kind: "literal" },
+  { id: "cli_token", pattern: CLI_TOKEN_PATTERN, kind: "example" },
+  { id: "token_assignment", pattern: TOKEN_ASSIGNMENT_PATTERN, kind: "assignment" },
+  { id: "token_field", pattern: TOKEN_FIELD_PATTERN, kind: "field" },
+  { id: "secret_assignment", pattern: SECRET_ASSIGNMENT_PATTERN, kind: "assignment" },
+  { id: "secret_field", pattern: SECRET_FIELD_PATTERN, kind: "field" }
 ];
 
 function isExample(value: string): boolean {
@@ -53,8 +53,8 @@ function isPublicOAuthAuthMethod(text: string, index: number, end: number, prefi
     /^[ \t]*(?:[,}\r\n]|$)/.test(text.slice(end));
 }
 
-function* secretRanges(text: string): Generator<{ start: number; end: number }, void> {
-  for (const { pattern, kind } of SECRET_RULES) {
+function* secretRanges(text: string): Generator<{ start: number; end: number; rule: string }, void> {
+  for (const { id, pattern, kind } of SECRET_RULES) {
     // Always match the original text, including credentials embedded inside
     // a generic assignment that would otherwise look like a reference.
     for (const match of text.matchAll(pattern)) {
@@ -78,9 +78,24 @@ function* secretRanges(text: string): Generator<{ start: number; end: number }, 
         // even if the detection pattern stopped on one of them.
         while (end < text.length && /[^\s"'`]/.test(text[end])) end++;
       }
-      yield { start: index + prefix.length, end };
+      yield { start: index + prefix.length, end, rule: id };
     }
   }
+}
+
+export function findSecretMatch(text: string): { line: number; rule: string } | undefined {
+  let first: { start: number; rule: string } | undefined;
+  for (const range of secretRanges(text)) {
+    if (!first || range.start < first.start) {
+      first = { start: range.start, rule: range.rule };
+    }
+  }
+  if (!first) return undefined;
+  let line = 1;
+  for (let i = 0; i < first.start; i++) {
+    if (text.charCodeAt(i) === 10) line++;
+  }
+  return { line, rule: first.rule };
 }
 
 export function hasSecretValue(text: string): boolean {

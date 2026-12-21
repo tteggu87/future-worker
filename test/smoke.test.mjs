@@ -10,8 +10,8 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { startBackend } from '../dist/http.js';
 
-const readTools = ['git', 'inspect_workspace', 'list_workspaces', 'open_workspace', 'read', 'search', 'tree', 'workspace_snapshot'];
-const writeTools = ['apply_patch', 'edit', 'write'];
+const readTools = ['git', 'inspect_workspace', 'list_workspaces', 'open_workspace', 'read', 'search', 'tree'];
+const writeTools = ['apply_patch', 'write'];
 const pixel = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aF9sAAAAASUVORK5CYII=',
   'base64'
@@ -132,18 +132,26 @@ test('writable workspace rejects stale edits and supports full Bash', async () =
     assert.deepEqual(await toolNames(client), [...readTools, ...writeTools, 'bash'].sort());
     const workspace_id = await workspaceId(client);
     const read = await call(client, 'read', { workspace_id, path: 'sample.txt' });
-    const editArguments = {
+    const patchArguments = {
       workspace_id,
-      path: 'sample.txt',
-      old_text: 'first',
-      new_text: 'second',
-      expected_sha256: read.structuredContent.sha256
+      changes: [{
+        path: 'sample.txt',
+        expected_sha256: read.structuredContent.sha256,
+        edits: [{ old_text: 'first', new_text: 'second' }]
+      }]
     };
-    const edit = await call(client, 'edit', editArguments);
-    assert.equal(edit.isError, undefined);
+    const patched = await call(client, 'apply_patch', patchArguments);
+    assert.equal(patched.isError, undefined);
     assert.equal(await readFile(join(root, 'sample.txt'), 'utf8'), 'second sample\n');
-    await assertDenied(client, 'edit', editArguments);
-    await assertDenied(client, 'edit', { ...editArguments, path: 'outside-link/outside.txt' });
+    await assertDenied(client, 'apply_patch', patchArguments);
+    await assertDenied(client, 'apply_patch', {
+      workspace_id,
+      changes: [{
+        path: 'outside-link/outside.txt',
+        expected_sha256: read.structuredContent.sha256,
+        edits: [{ old_text: 'first', new_text: 'second' }]
+      }]
+    });
 
     const file = { workspace_id, path: 'new.txt', content: 'new sample\n' };
     const created = await call(client, 'write', file);

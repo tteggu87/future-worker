@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { invalidateWorkspaceAnalysis } from "../analysis/index.js";
 import { GEMINI_VM_TIMEOUTS, type GeminiJobs } from "../extensions/geminiJobs.js";
+import { geminiJobStatusSchema } from "../extensions/geminiJobState.js";
 import { CODEX_TASK_JOB_ID, type GeminiCodexTasks } from "../extensions/geminiCodexTasks.js";
 import { VISUAL_JOB_ID, type VisualQa } from "../visualQa/runner.js";
 import { visualJobResult } from "./visualQa.js";
@@ -10,7 +11,7 @@ import { sha256 } from "../fsOps.js";
 import { WorkspaceError, type Workspace, type WorkspaceManager } from "../guard.js";
 import type { CheckpointJournal } from "./checkpoint.js";
 import {
-  HANDOFF_WRITE_ANNOTATIONS, LOCAL_WRITE_ANNOTATIONS, READ_ONLY_ANNOTATIONS, WORKSPACE_ID_DESCRIPTION, textResult,
+  HANDOFF_WRITE_ANNOTATIONS, LOCAL_WRITE_ANNOTATIONS, WORKSPACE_ID_DESCRIPTION, textResult,
   type RegisterTool, type WorkspaceToolContext
 } from "./contracts.js";
 import { assertWriteToolAllowed } from "./files.js";
@@ -64,115 +65,202 @@ function jobResult(job: WorkspaceJob & { duplicate?: true }) {
 }
 
 export function registerGeminiJobTools(
-  register: RegisterTool, workspaces: WorkspaceManager, jobs: GeminiJobs | undefined, allowGuestCommand: boolean, requestSignal?: AbortSignal, tasks?: GeminiCodexTasks, visualQa?: VisualQa
+  register: RegisterTool, workspaces: WorkspaceManager, jobs: GeminiJobs, allowGuestCommand: boolean, requestSignal?: AbortSignal
 ): void {
-  const wait_ms = waitMilliseconds(jobs?.waitLimit ?? tasks?.waitLimit ?? 0, 15_000);
+  const wait_ms = waitMilliseconds(jobs.waitLimit, 15_000);
   const workspace_id = z.string().min(1).describe(WORKSPACE_ID_DESCRIPTION);
   const operation_id = z.string().min(8).max(128).describe("A unique request ID. Reuse the same ID only when retrying this submission.");
-  const job_id = z.string().min(16).max(256).describe("Private job ID returned by submission.");
   const timeout_ms = ({ defaultMs, maxMs }: { defaultMs: number; maxMs: number }) => z.number().int().min(1000).max(maxMs).optional()
     .describe(`VM launch and execution budget in milliseconds. Defaults to ${defaultMs}.`);
 
-  if (jobs) {
-    async function submission(vm: GeminiJobs,
-      workspace: Workspace, submitted: ReturnType<GeminiJobs["submit"]>, waitMs?: number, signal?: AbortSignal
-    ) {
-      if (!("job_id" in submitted)) return textResult(jobSubmissionText(submitted, "Job", "get_workspace_job"), { ...submitted });
-      const job = waitMs && isPending(submitted)
-        ? { ...await vm.wait(workspace, submitted.job_id, waitMs, waitSignal(requestSignal, signal)), ...(submitted.duplicate && { duplicate: true as const }) }
-        : submitted;
-      if (!isPending(job)) return jobResult(job);
-      return textResult([jobSubmissionText(job, "Job", "get_workspace_job"), jobIssueText(job, job.message), jobProgressText(job)]
-        .filter(Boolean).join("\n"), { ...job });
-    }
-
-    register("run_validation_preset", {
-      title: "Run Workspace Validation Preset",
-      description: "Run a registered check in an offline copy of the workspace. Omit preset to list approved jobs. A source-check preset checks parsable source formats, UTF-8 and conflict markers; it accepts snapshot_paths to limit the files copied and checked.",
-      annotations: HANDOFF_WRITE_ANNOTATIONS,
-      inputSchema: {
-        workspace_id,
-        preset: z.string().min(1).max(64).optional(),
-        operation_id: operation_id.optional(),
-        timeout_ms: timeout_ms(GEMINI_VM_TIMEOUTS.preset),
-        snapshot_paths: z.array(z.string().min(1).max(512)).min(1).max(16).optional()
-          .describe("Only for a source-check preset: exact files or directories to check. Defaults to the whole filtered workspace."),
-        wait_ms
-      }
-    }, (args, signal) => {
-      const workspace = workspaces.getWorkspace(args.workspace_id);
-      if (!args.preset) {
-        const presets = jobs.listPresets(workspace);
-        return textResult(presets.map(({ id, kind }) => `${id} (${kind})`).join("\n") ||
-          "No approved presets for this workspace. Ask the operator to register a preset in VM execution settings. The base guest includes python3 and ruff.",
-          { presets });
-      }
-      if (!args.operation_id) throw new WorkspaceError("Provide an operation_id to start a job.");
-      const submitted = jobs.submit(workspace, { preset: args.preset, operationId: args.operation_id, timeoutMs: args.timeout_ms, snapshotPaths: args.snapshot_paths },
-        { allowGuestCommand: false });
-      return submission(jobs, workspace, submitted, args.wait_ms, signal);
-    });
-
-    if (allowGuestCommand) register("run_workspace_command", {
-      title: "Run Isolated Workspace Command",
-      description: "Run a command in an offline VM copy of the selected workspace. For a large workspace, limit the copy with snapshot_paths. Use get_workspace_job for results.",
-      annotations: HANDOFF_WRITE_ANNOTATIONS,
-      inputSchema: {
-        workspace_id,
-        command: z.string().min(1).max(8192),
-        operation_id,
-        timeout_ms: timeout_ms(GEMINI_VM_TIMEOUTS.command),
-        snapshot_paths: z.array(z.string().min(1).max(512)).min(1).max(16).optional()
-          .describe("Literal workspace-relative files or directories to stage, useful for large repositories."),
-        wait_ms,
-        review_diff: z.boolean().optional().describe("Include a bounded review-only diff of existing files in the offline copy.")
-      }
-    }, (args, signal) => {
-      const workspace = workspaces.getWorkspace(args.workspace_id);
-      const submitted = jobs.submit(workspace, {
-        command: args.command, operationId: args.operation_id, timeoutMs: args.timeout_ms, snapshotPaths: args.snapshot_paths,
-        ...(args.review_diff === true && { reviewDiff: true })
-      }, { allowGuestCommand });
-      return submission(jobs, workspace, submitted, args.wait_ms, signal);
-    });
+  async function submission(vm: GeminiJobs,
+    workspace: Workspace, submitted: ReturnType<GeminiJobs["submit"]>, waitMs?: number, signal?: AbortSignal
+  ) {
+    if (!("job_id" in submitted)) return textResult(jobSubmissionText(submitted, "Job", "workspace_job (action='get')"), { ...submitted });
+    const job = waitMs && isPending(submitted)
+      ? { ...await vm.wait(workspace, submitted.job_id, waitMs, waitSignal(requestSignal, signal)), ...(submitted.duplicate && { duplicate: true as const }) }
+      : submitted;
+    if (!isPending(job)) return jobResult(job);
+    return textResult([jobSubmissionText(job, "Job", "workspace_job (action='get')"), jobIssueText(job, job.message), jobProgressText(job)]
+      .filter(Boolean).join("\n"), { ...job });
   }
 
-  const sharedWaitLimit = Math.max(visualQa?.waitLimit ?? 0, jobs?.waitLimit ?? 0, tasks?.waitLimit ?? 0);
-  register("get_workspace_job", {
-    title: "Get Workspace Job",
-    description: "Read the status and available output of a submitted workspace job.",
-    annotations: READ_ONLY_ANNOTATIONS,
-    inputSchema: { workspace_id, job_id, wait_ms: visualQa ? clampedJobWait(sharedWaitLimit) : waitMilliseconds(sharedWaitLimit, 15_000) }
-  }, async (args, signal) => {
+  register("run_validation_preset", {
+    title: "Run Workspace Validation Preset",
+    description: "Run a registered check in an offline copy of the workspace. Omit preset to list approved jobs. A source-check preset checks parsable source formats, UTF-8 and conflict markers; it accepts snapshot_paths to limit the files copied and checked.",
+    annotations: HANDOFF_WRITE_ANNOTATIONS,
+    inputSchema: {
+      workspace_id,
+      preset: z.string().min(1).max(64).optional(),
+      operation_id: operation_id.optional(),
+      timeout_ms: timeout_ms(GEMINI_VM_TIMEOUTS.preset),
+      snapshot_paths: z.array(z.string().min(1).max(512)).min(1).max(16).optional()
+        .describe("Only for a source-check preset: exact files or directories to check. Defaults to the whole filtered workspace."),
+      wait_ms
+    }
+  }, (args, signal) => {
     const workspace = workspaces.getWorkspace(args.workspace_id);
-    if (visualQa && VISUAL_JOB_ID.test(args.job_id)) {
-      const waitMs = args.wait_ms ? Math.min(args.wait_ms, visualQa.waitLimit) : 0;
-      return visualJobResult(waitMs ? await visualQa.wait(workspace, args.job_id, waitMs, waitSignal(requestSignal, signal)) : visualQa.get(workspace, args.job_id));
+    if (!args.preset) {
+      const presets = jobs.listPresets(workspace);
+      return textResult(presets.map(({ id, kind }) => `${id} (${kind})`).join("\n") ||
+        "No approved presets for this workspace. Ask the operator to register a preset in VM execution settings. The base guest includes python3 and ruff.",
+        { presets });
     }
-    if (tasks && CODEX_TASK_JOB_ID.test(args.job_id)) {
-      const waitMs = args.wait_ms ? Math.min(args.wait_ms, tasks.waitLimit) : 0;
-      return codexTaskResult(waitMs
-        ? await tasks.wait(workspace, args.job_id, waitMs, waitSignal(requestSignal, signal))
-        : tasks.get(workspace, args.job_id), tasks.waitLimit);
-    }
-    if (!jobs) throw new WorkspaceError("Job was not found for this workspace.");
-    const waitMs = args.wait_ms ? Math.min(args.wait_ms, jobs.waitLimit) : 0;
-    const job = waitMs
-      ? await jobs.wait(workspace, args.job_id, waitMs, waitSignal(requestSignal, signal))
-      : jobs.get(workspace, args.job_id);
-    return jobResult(job);
+    if (!args.operation_id) throw new WorkspaceError("Provide an operation_id to start a job.");
+    const submitted = jobs.submit(workspace, { preset: args.preset, operationId: args.operation_id, timeoutMs: args.timeout_ms, snapshotPaths: args.snapshot_paths },
+      { allowGuestCommand: false });
+    return submission(jobs, workspace, submitted, args.wait_ms, signal);
   });
 
-  register("cancel_workspace_job", {
-    title: "Cancel Workspace Job",
-    description: visualQa ? "Cancel a pending or running workspace job." : "Cancel a pending or running isolated workspace job.",
+  if (allowGuestCommand) register("run_workspace_command", {
+    title: "Run Isolated Workspace Command",
+    description: "Run a command in an offline VM copy of the selected workspace. For a large workspace, limit the copy with snapshot_paths. Use workspace_job (action='get') for results.",
     annotations: HANDOFF_WRITE_ANNOTATIONS,
-    inputSchema: { workspace_id, job_id }
-  }, (args) => {
+    inputSchema: {
+      workspace_id,
+      command: z.string().min(1).max(8192),
+      operation_id,
+      timeout_ms: timeout_ms(GEMINI_VM_TIMEOUTS.command),
+      snapshot_paths: z.array(z.string().min(1).max(512)).min(1).max(16).optional()
+        .describe("Literal workspace-relative files or directories to stage, useful for large repositories."),
+      wait_ms,
+      review_diff: z.boolean().optional().describe("Include a bounded review-only diff of existing files in the offline copy.")
+    }
+  }, (args, signal) => {
     const workspace = workspaces.getWorkspace(args.workspace_id);
-    if (visualQa && VISUAL_JOB_ID.test(args.job_id)) return visualJobResult(visualQa.cancel(workspace, args.job_id));
-    if (tasks && CODEX_TASK_JOB_ID.test(args.job_id)) return codexTaskResult(tasks.cancel(workspace, args.job_id), tasks.waitLimit);
-    if (!jobs) throw new WorkspaceError("Job was not found for this workspace.");
+    const submitted = jobs.submit(workspace, {
+      command: args.command, operationId: args.operation_id, timeoutMs: args.timeout_ms, snapshotPaths: args.snapshot_paths,
+      ...(args.review_diff === true && { reviewDiff: true })
+    }, { allowGuestCommand });
+    return submission(jobs, workspace, submitted, args.wait_ms, signal);
+  });
+}
+
+export function registerWorkspaceJobTool(
+  register: RegisterTool,
+  { config, workspaces }: Pick<WorkspaceToolContext, "config" | "workspaces">,
+  options: {
+    jobs?: GeminiJobs;
+    tasks?: GeminiCodexTasks;
+    visualQa?: VisualQa;
+    checkpointStore?: CheckpointJournal;
+    requestSignal?: AbortSignal;
+  }
+): void {
+  const { jobs, tasks, visualQa, checkpointStore, requestSignal } = options;
+  const workspace_id = z.string().min(1).describe(WORKSPACE_ID_DESCRIPTION);
+  const job_id = z.string().min(16).max(256).optional().describe("Private job ID returned by submission. Required for action='get' and action='cancel'.");
+  const sharedWaitLimit = Math.max(visualQa?.waitLimit ?? 0, jobs?.waitLimit ?? 0, tasks?.waitLimit ?? 0);
+
+  register("workspace_job", {
+    title: "Manage Workspace Jobs",
+    description: "List recent workspace jobs (action='list'), check status/output for a job_id (action='get'), or cancel a pending/running job (action='cancel').",
+    annotations: HANDOFF_WRITE_ANNOTATIONS,
+    inputSchema: {
+      workspace_id,
+      action: z.enum(["list", "get", "cancel"]).describe("Choose 'list', 'get', or 'cancel'."),
+      job_id,
+      status: geminiJobStatusSchema.optional().describe("With action='list', return only jobs in this state."),
+      limit: z.int().min(1).max(20).optional().describe("With action='list', number of recent jobs to return (1-20, default 10)."),
+      wait_ms: visualQa ? clampedJobWait(sharedWaitLimit) : waitMilliseconds(sharedWaitLimit, 15_000)
+    }
+  }, async (args, signal) => {
+    const workspace = workspaces.getWorkspace(args.workspace_id);
+    const tasksAllowed = () => {
+      try {
+        assertWriteToolAllowed(config, "", workspace, checkpointStore);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    if (args.action === "list") {
+      if (args.job_id !== undefined || args.wait_ms !== undefined) {
+        throw new WorkspaceError("job_id and wait_ms are not valid with action='list'.");
+      }
+      const visualQaAllowed = Boolean(visualQa && visualQa.allows(workspace));
+      const codexTasksAllowed = Boolean(tasks && tasksAllowed());
+      if (tasks && !visualQa && !codexTasksAllowed) {
+        assertWriteToolAllowed(config, "", workspace, checkpointStore);
+      }
+      const listedJobTypes = [
+        ...(visualQaAllowed ? ["visual_qa"] : []),
+        ...(codexTasksAllowed ? ["codex_task"] : [])
+      ];
+      const unlistedJobTypes = jobs ? ["vm"] : [];
+      if (!listedJobTypes.length) {
+        const message = jobs
+          ? "VM jobs are not listed; use workspace_job with action='get' and your job_id."
+          : "No listable workspace jobs for this workspace.";
+        return textResult(message, {
+          workspace_id: workspace.id,
+          jobs: [],
+          listing_supported: false,
+          listed_job_types: listedJobTypes,
+          unlisted_job_types: unlistedJobTypes
+        });
+      }
+      const limit = args.limit ?? 10;
+      const recent = [
+        ...(visualQaAllowed ? visualQa!.recent(workspace, limit, args.status) : []),
+        ...(codexTasksAllowed ? tasks!.recent(workspace, limit, args.status) : [])
+      ]
+        .sort((a, b) => b.created_at.localeCompare(a.created_at) || a.job_id.localeCompare(b.job_id))
+        .slice(0, limit);
+      const lines = recent.map(job => `${job.created_at}  ${job.status}  ${job.job_id}`);
+      const summary = lines.join("\n") || "No matching workspace jobs.";
+      const vmNotice = unlistedJobTypes.length
+        ? "\nNote: VM jobs are not listed; use workspace_job with action='get' and your job_id."
+        : "";
+      return textResult(`${summary}${vmNotice}`, {
+        workspace_id: workspace.id,
+        jobs: recent,
+        listing_supported: true,
+        listed_job_types: listedJobTypes,
+        unlisted_job_types: unlistedJobTypes
+      });
+    }
+
+    if (args.status !== undefined || args.limit !== undefined) {
+      throw new WorkspaceError("status and limit are only valid with action='list'.");
+    }
+    if (args.action === "cancel" && args.wait_ms !== undefined) {
+      throw new WorkspaceError("wait_ms is not valid with action='cancel'.");
+    }
+    if (!args.job_id) {
+      throw new WorkspaceError(`job_id is required when action='${args.action}'.`);
+    }
+
+    if (args.action === "get") {
+      if (visualQa && VISUAL_JOB_ID.test(args.job_id)) {
+        if (!visualQa.allows(workspace)) throw new WorkspaceError("Visual QA is not enabled for this workspace.");
+        const waitMs = args.wait_ms ? Math.min(args.wait_ms, visualQa.waitLimit) : 0;
+        return visualJobResult(waitMs ? await visualQa.wait(workspace, args.job_id, waitMs, waitSignal(requestSignal, signal)) : visualQa.get(workspace, args.job_id));
+      }
+      if (tasks && CODEX_TASK_JOB_ID.test(args.job_id)) {
+        assertWriteToolAllowed(config, "", workspace, checkpointStore);
+        const waitMs = args.wait_ms ? Math.min(args.wait_ms, tasks.waitLimit) : 0;
+        return codexTaskResult(waitMs
+          ? await tasks.wait(workspace, args.job_id, waitMs, waitSignal(requestSignal, signal))
+          : tasks.get(workspace, args.job_id), tasks.waitLimit);
+      }
+      if (!jobs) throw new WorkspaceError("The workspace job was not found or has expired.");
+      const waitMs = args.wait_ms ? Math.min(args.wait_ms, jobs.waitLimit) : 0;
+      const job = waitMs
+        ? await jobs.wait(workspace, args.job_id, waitMs, waitSignal(requestSignal, signal))
+        : jobs.get(workspace, args.job_id);
+      return jobResult(job);
+    }
+
+    if (visualQa && VISUAL_JOB_ID.test(args.job_id)) {
+      if (!visualQa.allows(workspace)) throw new WorkspaceError("Visual QA is not enabled for this workspace.");
+      return visualJobResult(visualQa.cancel(workspace, args.job_id));
+    }
+    if (tasks && CODEX_TASK_JOB_ID.test(args.job_id)) {
+      assertWriteToolAllowed(config, "", workspace, checkpointStore);
+      return codexTaskResult(tasks.cancel(workspace, args.job_id), tasks.waitLimit);
+    }
+    if (!jobs) throw new WorkspaceError("The workspace job was not found or has expired.");
     const job = jobs.cancel(workspace, args.job_id);
     return textResult([`Job status: ${job.status}`, jobIssueText(job, job.message), jobProgressText(job)].filter(Boolean).join("\n"), { ...job });
   });

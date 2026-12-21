@@ -3,7 +3,7 @@ import { z } from "zod";
 import { invalidateWorkspaceAnalysis } from "../analysis/index.js";
 import { checkpointConfigurations, effectiveGeminiFileTools, type WorkspaceConfig } from "../config.js";
 import { applyGeminiEdits, applyGeminiPatch } from "../extensions/geminiPatch.js";
-import { editTextFile, writeTextFile } from "../fsOps.js";
+import { writeTextFile } from "../fsOps.js";
 import { WorkspaceError, isSubpath, type Workspace } from "../guard.js";
 import { pathRedactions, redactPathsInText } from "../pathLabels.js";
 import { DEFAULT_PREVIEW_BYTES, prepareTextPreviewSnapshot } from "../readPreview.js";
@@ -12,7 +12,7 @@ import { MAX_EDIT_HUNKS } from "../textEdits.js";
 import { batchReadFiles, readBatchToolResult } from "./batchRead.js";
 import type { CheckpointJournal } from "./checkpoint.js";
 import { LOCAL_WRITE_ANNOTATIONS, READ_ONLY_ANNOTATIONS, diffBlock, mutationDiffFields, mutationDiffStats,
-  parseBool, textResult, type RegisterTool, type WorkspaceIdSchema, type WorkspaceToolContext } from "./contracts.js";
+  textResult, type RegisterTool, type WorkspaceIdSchema, type WorkspaceToolContext } from "./contracts.js";
 
 export function workspaceWriteRestriction(config: WorkspaceConfig, workspace?: Workspace, checkpointStore?: CheckpointJournal) {
   if (config.geminiWritableRoots !== undefined && workspace && !config.geminiWritableRoots.includes(workspace.root)) {
@@ -154,49 +154,6 @@ export function registerFileMutationTools(
     expected_replacements: z.number().int().min(1).optional().describe("Fail if the actual replacement count differs.")
   };
   const editList = z.array(z.object(editFields)).min(1).max(MAX_EDIT_HUNKS);
-
-  register("edit",
-    {
-      title: "Edit File",
-      description: "Edit one existing file in place with its SHA-256 from read. Put ordered replacements for this file in edits; use one apply_patch with changes for related edits across several files.",
-      inputSchema: {
-        workspace_id: mutationWorkspaceId,
-        path: z.string().min(1).max(4096).describe("File path relative to workspace root."),
-        ...editFields,
-        old_text: editFields.old_text.optional(),
-        new_text: editFields.new_text.optional(),
-        edits: editList.optional().describe("Ordered exact replacements. Use exclusively instead of the single replacement fields."),
-        expected_sha256: readDigest.describe("Read the target file first and pass the SHA-256 from its response.")
-      },
-      annotations: LOCAL_WRITE_ANNOTATIONS
-    },
-    async (args) => {
-      const multiple = args.edits !== undefined;
-      if (multiple ? [args.old_text, args.new_text, args.replace_all, args.expected_replacements, args.start_line, args.end_line].some(value => value !== undefined)
-        : args.old_text === undefined || args.new_text === undefined) {
-        throw new WorkspaceError("Provide either edits or both old_text and new_text, with single-replacement options only in the second form.");
-      }
-      const workspace = workspaces.getWorkspace(args.workspace_id);
-      const resolved = guard.resolve(workspace, args.path, { forWrite: true });
-      assertWriteToolAllowed(config, resolved.relPath, workspace, checkpointStore);
-      const result = await editTextFile(config, guard, workspace, args.path, String(args.old_text ?? ""), String(args.new_text ?? ""), {
-        replaceAll: parseBool(args.replace_all, false),
-        expectedReplacements: args.expected_replacements,
-        startLine: args.start_line, endLine: args.end_line,
-        expectedSha256: args.expected_sha256,
-        edits: args.edits,
-        journal: checkpointStore
-      });
-      if (result.diff.changed) invalidateWorkspaceAnalysis(workspace.id);
-      const text = `# Edit File\n\nPath: ${result.path}\nReplacements: ${result.replacements}\nBytes: ${result.bytes}\nSHA-256: ${result.sha256}\n${mutationDiffStats(result.diff)}${result.diff.diff ? diffBlock(result.diff.diff) : ""}`;
-      return textResult(text, {
-        workspace_id: workspace.id, root: workspace.root, path: result.path,
-        replacements: result.replacements, bytes: result.bytes, sha256: result.sha256,
-        ...mutationDiffFields(result.diff),
-        ...(result.checkpointId ? { checkpoint_id: result.checkpointId } : {})
-      });
-    }
-  );
 
   register("apply_patch",
     {

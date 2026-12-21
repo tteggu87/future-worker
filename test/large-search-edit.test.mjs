@@ -64,14 +64,19 @@ test('large partial edits and checkpoint restoration preserve all other bytes an
   const a = aPrefix + '초안🍃\r\nlast\n';
   const b = bPrefix + '검토 중\r\n';
   const { call, ok, check } = await fixture(t, { 'a.txt': a, 'b.txt': b });
-  const edit = { path: 'a.txt', expected_sha256: digest(a), old_text: '초안🍃', new_text: '승인됨🙂',
-    start_line: 5202, end_line: 5202 };
+  const edit = { old_text: '초안🍃', new_text: '승인됨🙂', start_line: 5202, end_line: 5202 };
   const changed = aPrefix + '승인됨🙂\r\nlast\n';
-  assert.equal((await call('edit', { ...edit, start_line: 2, end_line: 2 })).isError, true);
-  const single = await ok('edit', edit);
-  assert.equal(single.structuredContent.sha256, digest(changed));
+  assert.equal((await call('apply_patch', {
+    changes: [{ path: 'a.txt', expected_sha256: digest(a), edits: [{ ...edit, start_line: 2, end_line: 2 }] }]
+  })).isError, true);
+  const single = await ok('apply_patch', {
+    changes: [{ path: 'a.txt', expected_sha256: digest(a), edits: [edit] }]
+  });
+  assert.equal(single.structuredContent.files[0].sha256_after, digest(changed));
   await check('a.txt', changed);
-  assert.equal((await call('edit', { ...edit, old_text: '승인됨🙂', new_text: 'bad' })).isError, true);
+  assert.equal((await call('apply_patch', {
+    changes: [{ path: 'a.txt', expected_sha256: digest(a), edits: [{ ...edit, old_text: '승인됨🙂', new_text: 'bad' }] }]
+  })).isError, true);
   const changes = [
     { path: 'a.txt', expected_sha256: digest(changed), edits: [{ old_text: 'last', new_text: 'end' }] },
     { path: 'b.txt', expected_sha256: digest(b), edits: [
@@ -85,8 +90,8 @@ test('large partial edits and checkpoint restoration preserve all other bytes an
   const { checkpoint_id } = (await ok('apply_patch', { changes })).structuredContent;
   await check('a.txt', changed.replace('last', 'end'));
   await check('b.txt', bPrefix + '확인\r\n');
-  const preview = await ok('checkpoint_restore', { checkpoint_id, dry_run: true });
-  await ok('checkpoint_restore', { checkpoint_id, dry_run: false, preview_fingerprint: preview.structuredContent.fingerprint });
+  const preview = await ok('checkpoint', { action: 'restore', checkpoint_id, dry_run: true });
+  await ok('checkpoint', { action: 'restore', checkpoint_id, dry_run: false, preview_fingerprint: preview.structuredContent.fingerprint });
   await check('a.txt', changed);
   await check('b.txt', b);
 

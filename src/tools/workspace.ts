@@ -153,7 +153,7 @@ export function registerWorkspaceTools(
     const codexTask = codexTaskCapability && writeAvailable ? await codexTaskCapability(workspace) : undefined;
     const validation = validationCapability ? validationCapability(workspace) : { enabled: false, available: false, presets: [] };
     const visualQa = visualQaAvailable
-      ? { enabled: true, available: hasTool("run_visual_qa") && visualQaAvailable(workspace) }
+      ? { enabled: true, available: hasTool("visual_qa") && visualQaAvailable(workspace) }
       : undefined;
     const skills = config.skillCatalogFile
       ? resolveSkills()?.forWorkspace(workspace).summaries().map(({ name }) => name) ?? []
@@ -164,8 +164,8 @@ export function registerWorkspaceTools(
       checkpoint: {
         enabled: checkpointEnabled,
         available: checkpointAvailable,
-        restore_available: checkpointAvailable && hasTool("checkpoint_restore"),
-        apply_available: checkpointAvailable && hasTool("checkpoint_restore") && config.geminiCheckpointRestoreRoots?.includes(workspace.root) === true
+        restore_available: checkpointAvailable && hasTool("checkpoint"),
+        apply_available: checkpointAvailable && hasTool("checkpoint") && config.geminiCheckpointRestoreRoots?.includes(workspace.root) === true
       },
       debate,
       ...(codexTask && { codex_task: codexTask }),
@@ -308,27 +308,6 @@ export function registerWorkspaceTools(
       ...(agentsText !== undefined && { agents_text: agentsText }),
       ...(gitStatusText !== undefined && { git_status: gitStatusText }),
       ...(skills !== undefined && { published_skills: skills })
-    });
-  });
-
-  register("workspace_snapshot", {
-    title: "Workspace Snapshot",
-    description: "Return a filtered workspace tree and published skills.",
-    inputSchema: {
-      workspace_id: mutationWorkspaceId,
-      max_depth: z.number().int().min(1).max(8).optional().describe("Tree depth. Default: 3."),
-      max_files: z.number().int().min(1).max(3000).optional().describe("Maximum tree entries. Default: 500."),
-      include_skills: z.boolean().optional().describe("Include published skills.")
-    },
-    annotations: READ_ONLY_ANNOTATIONS
-  }, async (args) => {
-    const workspace = workspaces.getWorkspace(args.workspace_id);
-    const tree = await repoTree(config, guard, workspace, {
-      path: ".", maxDepth: limitInt(args.max_depth, 3, 1, 8), maxEntries: limitInt(args.max_files, 500, 1, 3000), includeHidden: false
-    });
-    const skills = args.include_skills ? resolveSkills()?.forScope(workspace).summaries() ?? [] : [];
-    return textResult([tree.text, ...skills.map(({ name }) => name)].join("\n"), {
-      workspace_id: workspace.id, tree: tree.text, skills
     });
   });
 
@@ -478,9 +457,26 @@ export function registerWorkspaceTools(
       const skills = resolveSkills()!;
       if (!args.name) {
         const list = skills.forScope(workspace).summaries();
+        const rawWarnings = skills.warnings;
+        const maxWarnings = 20;
+        const sanitizeWarning = (value: string, maxChars: number) =>
+          summarizeSkillDescription(value.replace(/[\p{Cc}\p{Zl}\p{Zp}`]/gu, " "), maxChars);
+        const warnings = rawWarnings.slice(0, maxWarnings).map(({ directory, reason }) => ({
+          directory: sanitizeWarning(directory, 80),
+          reason: sanitizeWarning(reason, 160)
+        }));
+        const skillsText = list.map(s => `- ${s.name} [${s.scope}]: ${summarizeSkillDescription(s.description)}`).join("\n") || "No skills available.";
+        const warningsText = warnings.length
+          ? `\n\n## Skipped skills (${rawWarnings.length})\n${warnings.map(w => `- ${w.directory}: ${w.reason}`).join("\n")}` +
+            (rawWarnings.length > maxWarnings ? `\n- ... and ${rawWarnings.length - maxWarnings} more.` : "")
+          : "";
         return textResult(
-          list.map(s => `- ${s.name} [${s.scope}]: ${summarizeSkillDescription(s.description)}`).join("\n") || "No skills available.",
-          { ...(workspace ? { workspace_id: workspace.id } : {}), skills: list }
+          `${skillsText}${warningsText}`,
+          {
+            ...(workspace ? { workspace_id: workspace.id } : {}),
+            skills: list,
+            ...(warnings.length ? { warnings } : {})
+          }
         );
       }
       const loaded = skills.load(workspace, {

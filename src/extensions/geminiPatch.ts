@@ -9,7 +9,7 @@ import { publishFileChanges } from "../filePublish.js";
 import { makeUnifiedDiff, partialEditLimit, recordFileMutation, withFileWriteLocks, type FileMutationJournal } from "../fsOps.js";
 import { gitExecutable } from "../gitOps.js";
 import { WorkspaceError, isSubpath, type PathGuard, type Workspace } from "../guard.js";
-import { hasSecretValue, redactSensitiveText } from "../redact.js";
+import { findSecretMatch, hasSecretValue, redactSensitiveText } from "../redact.js";
 import { applyTextEdits, validateTextEdits, type TextEdit } from "../textEdits.js";
 
 export const MAX_GEMINI_PATCH_PATHS = 32;
@@ -45,6 +45,14 @@ export interface GeminiTextChange {
 
 type GeminiReviewChange = { path: string; before_sha256: string; unified_diff: string };
 type ReviewOptions = { changes: readonly GeminiReviewChange[]; dryRun: boolean };
+
+function safeDiagnosticLabel(label: string): string {
+  return label.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}`]/gu, " ").trim().slice(0, 200);
+}
+
+function secretBlockedMessage(label: string, match: { line: number; rule: string }): string {
+  return `Secret-looking patched content is blocked (${safeDiagnosticLabel(label)}:${match.line}, rule: ${match.rule}).`;
+}
 
 function decode(bytes: Buffer): string {
   try {
@@ -281,9 +289,13 @@ async function applyVerifiedTextPatch(
   const fileLimit = review ? config.maxWriteBytes : partialEditLimit(config);
   const totalLimit = review ? MAX_BYTES : Math.max(MAX_BYTES, fileLimit);
   if (!patch.trim() || Buffer.byteLength(patch) > Math.min(config.maxWriteBytes, MAX_BYTES) ||
-      Buffer.from(patch).toString("utf8") !== patch || patch.includes("\0") || hasSecretValue(patch) ||
+      Buffer.from(patch).toString("utf8") !== patch || patch.includes("\0") ||
       /^(?:(?:rename|copy) (?:from|to) |(?:old|new) mode |GIT binary patch|Binary files |(?:new|deleted) file mode (?!100(?:644|755)\r?$)|index [0-9a-f]+\.\.[0-9a-f]+ (?!100(?:644|755)\r?$))/m.test(patch)) {
     throw new WorkspaceError("Provide a bounded regular text patch without secrets, renames, or mode changes.");
+  }
+  const patchSecret = findSecretMatch(patch);
+  if (patchSecret) {
+    throw new WorkspaceError(`Provide a bounded regular text patch without secrets, renames, or mode changes (patch:${patchSecret.line}, rule: ${patchSecret.rule}).`);
   }
 
   let staging: string | undefined;
@@ -338,8 +350,12 @@ async function applyVerifiedTextPatch(
         const after = await readImage(path.join(stage, change.relative),
           Math.min(totalLimit - afterBytes, change.before ? fileLimit : config.maxWriteBytes), change.relative);
         if (review && !after) throw new WorkspaceError("VM review diffs must preserve their existing files.");
-        if (after && hasSecretValue(decode(after.data))) {
-          throw new WorkspaceError("Secret-looking patched content is blocked.");
+        if (after) {
+          const decodedAfter = decode(after.data);
+          const match = findSecretMatch(decodedAfter);
+          if (match) {
+            throw new WorkspaceError(secretBlockedMessage(change.relative, match));
+          }
         }
         change.after = after;
         afterBytes += after?.data.length ?? 0;
@@ -409,7 +425,8 @@ export async function applyGeminiEdits(
 
         const original = decode(before.data);
         const { text } = applyTextEdits(original, edits, relative, Math.min(afterRemaining, fileLimit, before.data.length + config.maxWriteBytes));
-        if (hasSecretValue(text)) throw new WorkspaceError("Secret-looking patched content is blocked.");
+        const secretMatch = findSecretMatch(text);
+        if (secretMatch) throw new WorkspaceError(secretBlockedMessage(relative, secretMatch));
         const after = { data: Buffer.from(text), stat: before.stat };
         afterRemaining -= after.data.length;
         changes.push({ relative, before, after });

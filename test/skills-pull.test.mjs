@@ -549,3 +549,35 @@ test('globalAllowlist in --skills-config filters global skills and hot-reloads w
   const third = loadPublishedSkills(cfg);
   assert.deepEqual(third.list().skills.map(s => s.frontmatter.name), []);
 });
+
+test('load_skill listing surfaces skipped global skill warnings in text and structuredContent', async t => {
+  const dir = fs.realpathSync.native(await mkdtemp(path.join(os.tmpdir(), 'fw-skills-warnings-')));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const ws = path.join(dir, 'ws');
+  const skillsDir = path.join(dir, 'skills');
+  await mkdir(ws);
+  await mkdir(path.join(skillsDir, 'good-skill'), { recursive: true });
+  await writeFile(
+    path.join(skillsDir, 'good-skill', 'SKILL.md'),
+    '---\nname: good-skill\ndescription: Valid skill.\n---\n# Good\n'
+  );
+  await mkdir(path.join(skillsDir, 'broken-skill'), { recursive: true });
+  await writeFile(
+    path.join(skillsDir, 'broken-skill', 'SKILL.md'),
+    '---\nname: broken-skill\ndescription: Skill with malformed png.\n---\n# Broken\n'
+  );
+  await writeFile(path.join(skillsDir, 'broken-skill', 'bad.png'), 'not-a-real-png');
+
+  const backend = await startBackend({ root: ws, write: false, bashFull: false, skillsDir });
+  t.after(() => backend.close());
+  const conn = await connectClient(`http://127.0.0.1:${backend.port}/mcp`, backend.token);
+  t.after(() => conn.close());
+
+  const listed = await conn.call('load_skill', {});
+  assert.equal(listed.isError, undefined);
+  assert.deepEqual(listed.structuredContent.skills.map(s => s.name), ['good-skill']);
+  assert.equal(listed.structuredContent.warnings.length, 1);
+  assert.equal(listed.structuredContent.warnings[0].directory, 'broken-skill');
+  assert.match(listed.content[0].text, /## Skipped skills \(1\)/);
+  assert.match(listed.content[0].text, /broken-skill/);
+});

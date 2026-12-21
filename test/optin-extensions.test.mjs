@@ -134,8 +134,7 @@ test('Phase 4 extensions remain strictly opt-in and register cleanly when config
           'codex_debate', 'get_codex_debate', 'cancel_codex_debate',
           'run_codex_task', 'apply_job_changes',
           'run_validation_preset', 'run_workspace_command', 'apply_vm_review_diff',
-          'run_visual_qa', 'get_latest_visual_qa',
-          'list_workspace_jobs', 'get_workspace_job', 'cancel_workspace_job'
+          'visual_qa', 'workspace_job'
         ]) {
           assert.equal(names.has(expected), true, `Expected ${expected} to be registered`);
         }
@@ -145,11 +144,14 @@ test('Phase 4 extensions remain strictly opt-in and register cleanly when config
         const workspaceId = opened.structuredContent.workspace_id;
 
         const jobsRes = await conn.client.callTool({
-          name: 'list_workspace_jobs',
-          arguments: { workspace_id: workspaceId }
+          name: 'workspace_job',
+          arguments: { workspace_id: workspaceId, action: 'list' }
         });
         assert.equal(jobsRes.isError, undefined);
         assert.deepEqual(jobsRes.structuredContent.jobs, []);
+        assert.equal(jobsRes.structuredContent.listing_supported, true);
+        assert.deepEqual(jobsRes.structuredContent.listed_job_types, ['visual_qa', 'codex_task']);
+        assert.deepEqual(jobsRes.structuredContent.unlisted_job_types, ['vm']);
       } finally {
         await conn.close();
       }

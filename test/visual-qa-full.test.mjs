@@ -102,21 +102,38 @@ fs.writeFileSync(path.join(outDir, "home-desktop.webp"), data);
     const workspaceId = listed.structuredContent.available_roots[0].workspace_id;
     assert.ok(workspaceId);
 
-    // 1. List presets
-    const presets = await client.callTool({
-      name: "run_visual_qa",
+    // 1. List presets (action='run' without preset) and verify action is required / validated
+    const missingAction = await client.callTool({
+      name: "visual_qa",
       arguments: { workspace_id: workspaceId }
+    });
+    assert.equal(missingAction.isError, true);
+
+    const presets = await client.callTool({
+      name: "visual_qa",
+      arguments: { workspace_id: workspaceId, action: "run" }
     });
     assert.equal(presets.isError, undefined);
     assert.equal(presets.structuredContent.presets.length, 1);
     assert.equal(presets.structuredContent.presets[0].id, "smoke");
     assert.equal(presets.structuredContent.presets[0].adapter, "command");
 
+    // Cross-action validation on visual_qa
+    assert.equal((await client.callTool({
+      name: "visual_qa",
+      arguments: { workspace_id: workspaceId, action: "run", suite: "main" }
+    })).isError, true);
+    assert.equal((await client.callTool({
+      name: "visual_qa",
+      arguments: { workspace_id: workspaceId, action: "latest", preset: "smoke" }
+    })).isError, true);
+
     // 2. Submit local capture (publish: false) with wait_ms
     const run = await client.callTool({
-      name: "run_visual_qa",
+      name: "visual_qa",
       arguments: {
         workspace_id: workspaceId,
+        action: "run",
         preset: "smoke",
         publish: false,
         operation_id: "op_visual_smoke_001",
@@ -132,9 +149,10 @@ fs.writeFileSync(path.join(outDir, "home-desktop.webp"), data);
 
     // 3. Idempotent replay with same operation_id
     const replay = await client.callTool({
-      name: "run_visual_qa",
+      name: "visual_qa",
       arguments: {
         workspace_id: workspaceId,
+        action: "run",
         preset: "smoke",
         publish: false,
         operation_id: "op_visual_smoke_001"
@@ -143,24 +161,37 @@ fs.writeFileSync(path.join(outDir, "home-desktop.webp"), data);
     assert.equal(replay.structuredContent.job_id, jobId);
     assert.equal(replay.structuredContent.duplicate, true);
 
-    // 4. list_workspace_jobs & get_workspace_job
+    // 4. workspace_job list, get, and cross-action validation
     const jobs = await client.callTool({
-      name: "list_workspace_jobs",
-      arguments: { workspace_id: workspaceId }
+      name: "workspace_job",
+      arguments: { workspace_id: workspaceId, action: "list" }
     });
     assert.equal(jobs.structuredContent.jobs.length, 1);
     assert.equal(jobs.structuredContent.jobs[0].job_id, jobId);
 
     const polled = await client.callTool({
-      name: "get_workspace_job",
-      arguments: { workspace_id: workspaceId, job_id: jobId }
+      name: "workspace_job",
+      arguments: { workspace_id: workspaceId, action: "get", job_id: jobId }
     });
     assert.equal(polled.structuredContent.status, "succeeded");
 
-    // 5. get_latest_visual_qa returns not_found since publish was false
+    assert.equal((await client.callTool({
+      name: "workspace_job",
+      arguments: { workspace_id: workspaceId, action: "list", job_id: jobId }
+    })).isError, true);
+    assert.equal((await client.callTool({
+      name: "workspace_job",
+      arguments: { workspace_id: workspaceId, action: "get" }
+    })).isError, true);
+    assert.equal((await client.callTool({
+      name: "workspace_job",
+      arguments: { workspace_id: workspaceId, action: "cancel", job_id: jobId, wait_ms: 1000 }
+    })).isError, true);
+
+    // 5. visual_qa action='latest' returns not_found since publish was false
     const latest = await client.callTool({
-      name: "get_latest_visual_qa",
-      arguments: { workspace_id: workspaceId }
+      name: "visual_qa",
+      arguments: { workspace_id: workspaceId, action: "latest" }
     });
     assert.equal(latest.structuredContent.status, "not_found");
   } finally {
