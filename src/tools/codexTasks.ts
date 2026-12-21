@@ -30,8 +30,8 @@ function duration(milliseconds: number): string {
 export function codexTaskResult(job: Task, waitLimit: number) {
   const waitMs = Math.min(waitLimit, GEMINI_DEFAULT_WAIT_MS);
   const nextPoll = isPending(job) ? {
-    tool: "workspace_job",
-    arguments: { action: "get", workspace_id: job.workspace_id, job_id: job.job_id, wait_ms: waitMs },
+    tool: "status",
+    arguments: { kind: "job", workspace_id: job.workspace_id, job_id: job.job_id, wait_ms: waitMs },
     ...(waitMs === 0 && { delay_ms: GEMINI_DEFAULT_WAIT_MS })
   } : undefined;
   const { changes, publication, ...status } = job;
@@ -61,7 +61,7 @@ export function codexTaskResult(job: Task, waitLimit: number) {
     validation && `Independent candidate validation: ${validation.status}${validation.preset ? " (" + validation.preset + ")" : ""}`,
     validation?.output,
     files && `Candidate changes: ${files.length ? files.map(file => file.action + " " + file.path).join(", ") : "none"}.`,
-    nextPoll && `Continue with ${nextPoll.tool} using action='get', workspace_id=${job.workspace_id} and job_id=${job.job_id}, including after reconnecting. ` +
+    nextPoll && `Continue with ${nextPoll.tool} using kind='job', workspace_id=${job.workspace_id} and job_id=${job.job_id}, including after reconnecting. ` +
       (waitMs ? `Pass wait_ms=${waitMs} to wait up to ${waitMs} ms for completion.` : `Wait ${nextPoll.delay_ms} ms before requesting status again.`),
     publication?.status === "applied" && `Publication: applied ${publication.applied_files} file(s).`,
     publication?.status === "applied" && publication.checkpoint_id && `Checkpoint ID: ${publication.checkpoint_id}`,
@@ -100,7 +100,7 @@ export function registerCodexTaskTools(
   });
   register("run_codex_task", {
     title: "Delegate Implementation to Codex",
-    description: "Submit Gemini's final implementation plan to a local Codex worker. Omit wait_ms to receive the job ID immediately, then use workspace_job (action='get') for progress, changes, sip findings and validation. If the submission response is lost, retry the identical task with the same operation_id. Override model and reasoning_effort independently. For revisions send the original plan, parent_job_id and Gemini's feedback.",
+    description: "Submit Gemini's final implementation plan to a local Codex worker. Omit wait_ms to receive the job ID immediately, then use status (kind='job') for progress, changes, sip findings and validation. If the submission response is lost, retry the identical task with the same operation_id. Override model and reasoning_effort independently. For revisions send the original plan, parent_job_id and Gemini's feedback.",
     annotations: { ...HANDOFF_WRITE_ANNOTATIONS, openWorldHint: true },
     inputSchema: { ...codexTaskInputSchema.shape, wait_ms }
   }, async (args, signal) => {
@@ -109,7 +109,7 @@ export function registerCodexTaskTools(
     assertWriteToolAllowed(config, "", workspace, checkpointStore);
     const submitted = await tasks.submit(workspace, input);
     if (!("job_id" in submitted)) {
-      return textResult(jobSubmissionText(submitted, "Codex task", "workspace_job (action='get')"), { ...submitted });
+      return textResult(jobSubmissionText(submitted, "Codex task", "status (kind='job')"), { ...submitted });
     }
     const job = waitMs && isPending(submitted)
       ? { ...await tasks.wait(workspace, submitted.job_id, waitMs, waitSignal(requestSignal, signal)), ...(submitted.duplicate && { duplicate: true as const }) }
@@ -139,7 +139,7 @@ export function registerCodexTaskTools(
     if (job.publication?.status === "applied") {
       if (dryRun) return codexTaskResult(job, tasks.waitLimit);
       if (!args.preview_sha256 || sha256(args.preview_sha256) !== job.publication.confirmation_sha256) {
-        throw new WorkspaceError("This proposal has already been applied. Use workspace_job (action='get') to read its receipt.", "invalid_confirmation");
+        throw new WorkspaceError("This proposal has already been applied. Use status (kind='job') to read its receipt.", "invalid_confirmation");
       }
       const { confirmation_sha256: _confirmation, ...receipt } = job.publication;
       return textResult([`Codex task already applied: ${receipt.applied_files} file(s). Job ID: ${job.job_id}`,

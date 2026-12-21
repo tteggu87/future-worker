@@ -22,6 +22,7 @@ import { registerGeminiDebateTools } from "./tools/debate.js";
 import { registerFileMutationTools, registerReadTool } from "./tools/files.js";
 import { registerGeminiJobTools, registerGeminiReviewApplyTool, registerWorkspaceJobTool } from "./tools/geminiJobs.js";
 import { registerGitTools } from "./tools/git.js";
+import { registerStatusTool } from "./tools/status.js";
 import { registerVisualQaTools } from "./tools/visualQa.js";
 import { registerWorkspaceTools } from "./tools/workspace.js";
 import type { VisualQa } from "./visualQa/runner.js";
@@ -135,9 +136,8 @@ export function createFutureWorkerServer(options: ServerOptions): McpServer {
     instructions: [
       "Use list_workspaces to find available workspace IDs and permissions. Use open_workspace, tree, search, inspect_workspace, and git to explore.",
       "Use read with path or files. Large previews sample head, middle and tail. Focus with around_line, ranges or mode (lines, outline, overview, head, middle, tail). For edits, pass the full-file SHA-256 from read to write or apply_patch.",
-      "If checkpoint tools are available, use checkpoint_list to inspect recent checkpoints and checkpoint with action='restore' (dry_run first) to roll back protected writes.",
-      "If Visual QA tools are available, use get_latest_visual_qa to read the latest published run and visual_qa with action='run' to capture and publish screenshots to Google Drive.",
-      "If workspace_job is available, use action='list', action='get', or action='cancel' to track or manage background jobs."
+      "If status is available, use its supported kinds for read-only lookup: checkpoints, visual_qa_latest, visual_qa_presets, jobs, and job.",
+      "Use checkpoint with action='restore' (dry_run first) to roll back protected writes, visual_qa with action='run' and a preset to capture and publish screenshots to Google Drive, and workspace_job with action='cancel' to cancel background jobs."
     ].join(" ")
   });
 
@@ -235,14 +235,16 @@ export function createFutureWorkerServer(options: ServerOptions): McpServer {
     registerGeminiJobTools(register, workspaces, vmJobs, Boolean(options.allowGuestCommand), options.requestSignal);
   }
 
+  const statusBackends = {
+    jobs: vmJobs,
+    tasks: codexTasks,
+    visualQa: visualQaRunner,
+    checkpointStore,
+    requestSignal: options.requestSignal
+  };
+  registerStatusTool(register, toolCtx, statusBackends);
   if (registerUnifiedJobTool) {
-    registerWorkspaceJobTool(register, toolCtx, {
-      jobs: vmJobs,
-      tasks: codexTasks,
-      visualQa: visualQaRunner,
-      checkpointStore,
-      requestSignal: options.requestSignal
-    });
+    registerWorkspaceJobTool(register, toolCtx, statusBackends);
   }
 
   if (vmJobs && options.write) {

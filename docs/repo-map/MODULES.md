@@ -14,9 +14,9 @@ superseded_by: N/A
 | `bin/` | CLI commands, setup wizard, Tailscale Funnel ingress, instance config | `bin/future-worker.mjs`, `bin/setup.mjs`, `bin/tailscale.mjs`, `bin/instance.mjs` | high |
 | `gateway/` | OAuth 2.0 / PKCE gateway and private SQLite state | `gateway/gemini.mjs`, `gateway/state.mjs`, `gateway/windows-state.mjs` | high |
 | `src/` (core) | Guardrails, config, HTTP/MCP transport, file/git/search/bash ops | `src/http.ts`, `src/mcp.ts`, `src/guard.ts`, `src/redact.ts`, `src/bashOps.ts`, `src/fsOps.ts` | high |
-| `src/tools/` | MCP tool schemas and handlers | `src/tools/workspace.ts`, `src/tools/files.ts`, `src/tools/bash.ts`, `src/tools/git.ts`, `src/tools/visualQa.ts` | medium |
+| `src/tools/` | MCP tool schemas, shared read-only status handlers, and mutation handlers | `src/tools/workspace.ts`, `src/tools/files.ts`, `src/tools/bash.ts`, `src/tools/git.ts`, `src/tools/status.ts`, `src/tools/visualQa.ts` | medium |
 | `src/extensions/` | Skills catalog, checkpoints, job queues, Codex/debate runners | `src/extensions/skillsCatalog.ts`, `src/extensions/checkpoint.ts`, `src/extensions/geminiJobQueue.ts` | medium |
-| `src/analysis/` | Repository map, symbol graph, impact analysis | `src/analysis/index.ts`, `src/analysis/graph.ts`, `src/analysis/impact.ts` | medium |
+| `src/analysis/` | Repository map, manifest classification, ranking, symbol graph, impact analysis | `src/analysis/index.ts`, `src/analysis/classify.ts`, `src/analysis/rank.ts`, `src/analysis/graph.ts`, `src/analysis/impact.ts` | medium |
 | `src/visualQa/` | Browser/command screenshot capture, diffing, Drive publishing | `src/visualQa/runner.ts`, `src/visualQa/drivePublisher.ts`, `src/visualQa/diff.ts` | medium |
 | `scripts/` | Repository helper scripts and repo-docs SQLite retrieval tooling | `scripts/guest-source-check.py`, `scripts/repo_docs_retrieval.py`, `scripts/repo_docs_query.sh` | low |
 | `test/` | Automated integration and policy test suites | `test/smoke.test.mjs`, `test/bash-policy.test.mjs`, `test/skills-pull.test.mjs`, `test/redact.test.mjs` | low |

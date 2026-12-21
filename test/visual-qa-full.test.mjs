@@ -7,6 +7,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createFutureWorkerServer } from "../dist/mcp.js";
 import { DEFAULT_BLOCKED_GLOBS } from "../dist/config.js";
+import { workspaceIdForRoot } from "../dist/guard.js";
 import { saveWorkspaceProfile } from "../dist/profileStore.js";
 import { VisualQa } from "../dist/visualQa/runner.js";
 
@@ -118,6 +119,12 @@ fs.writeFileSync(path.join(outDir, "home-desktop.webp"), data);
     assert.equal(presets.structuredContent.presets[0].id, "smoke");
     assert.equal(presets.structuredContent.presets[0].adapter, "command");
 
+    const statusPresets = await client.callTool({
+      name: "status",
+      arguments: { workspace_id: workspaceId, kind: "visual_qa_presets" }
+    });
+    assert.deepEqual(statusPresets, presets);
+
     // Cross-action validation on visual_qa
     assert.equal((await client.callTool({
       name: "visual_qa",
@@ -143,7 +150,7 @@ fs.writeFileSync(path.join(outDir, "home-desktop.webp"), data);
     assert.equal(run.isError, undefined);
     const jobId = run.structuredContent.job_id;
     assert.match(jobId, /^visual_/);
-    assert.equal(run.structuredContent.status, "succeeded");
+    assert.equal(run.structuredContent.status, "succeeded", run.content[0].text);
     assert.equal(run.structuredContent.visualResult.assets.length, 1);
     assert.equal(run.structuredContent.visualResult.assets[0].id, "home-desktop");
 
@@ -188,26 +195,60 @@ fs.writeFileSync(path.join(outDir, "home-desktop.webp"), data);
       arguments: { workspace_id: workspaceId, action: "cancel", job_id: jobId, wait_ms: 1000 }
     })).isError, true);
 
-    // 5. visual_qa action='latest' and read-only get_latest_visual_qa both return not_found since publish was false
+    // Read-only job queries have the same results as the legacy actions.
+    const statusJobs = await client.callTool({
+      name: "status",
+      arguments: { workspace_id: workspaceId, kind: "jobs", limit: 1, status: "succeeded" }
+    });
+    assert.deepEqual(statusJobs, jobs);
+    const statusJob = await client.callTool({
+      name: "status",
+      arguments: { workspace_id: workspaceId, kind: "job", job_id: jobId, wait_ms: 0 }
+    });
+    assert.deepEqual(statusJob, polled);
+
+    // 5. Both latest-run entry points return not_found since publish was false
     const { tools } = await client.listTools();
-    const latestTool = tools.find(t => t.name === "get_latest_visual_qa");
-    assert.ok(latestTool, "Expected get_latest_visual_qa to be registered");
+    const latestTool = tools.find(t => t.name === "status");
+    assert.ok(latestTool, "Expected status to be registered");
+    assert.equal(tools.some(t => t.name === "get_latest_visual_qa"), false);
+    assert.deepEqual(latestTool.inputSchema.properties.kind.enum,
+      ["visual_qa_latest", "visual_qa_presets", "jobs", "job"]);
     assert.equal(latestTool.annotations?.readOnlyHint, true);
     assert.equal(latestTool.annotations?.destructiveHint, false);
     assert.equal(latestTool.annotations?.openWorldHint, false);
 
     const latestReadOnly = await client.callTool({
-      name: "get_latest_visual_qa",
-      arguments: { workspace_id: workspaceId }
+      name: "status",
+      arguments: { workspace_id: workspaceId, kind: "visual_qa_latest", suite: "main" }
     });
     assert.equal(latestReadOnly.isError, undefined);
     assert.equal(latestReadOnly.structuredContent.status, "not_found");
 
     const latest = await client.callTool({
       name: "visual_qa",
-      arguments: { workspace_id: workspaceId, action: "latest" }
+      arguments: { workspace_id: workspaceId, action: "latest", suite: "main" }
     });
-    assert.equal(latest.structuredContent.status, "not_found");
+    assert.deepEqual(latest, latestReadOnly);
+
+    for (const args of [
+      { kind: "visual_qa_presets", suite: "main" },
+      { kind: "visual_qa_latest", limit: 1 },
+      { kind: "jobs", job_id: jobId },
+      { kind: "jobs", wait_ms: 0 },
+      { kind: "job", job_id: jobId, status: "succeeded" },
+      { kind: "job" }
+    ]) {
+      const invalid = await client.callTool({ name: "status", arguments: { workspace_id: workspaceId, ...args } });
+      assert.equal(invalid.isError, true, JSON.stringify(args));
+      assert.match(invalid.structuredContent.error, /kind=/);
+    }
+    const missingWorkspace = await client.callTool({
+      name: "status",
+      arguments: { kind: "visual_qa_presets" }
+    });
+    assert.equal(missingWorkspace.isError, true);
+    assert.match(missingWorkspace.structuredContent.error, /workspace_id is required/);
   } finally {
     await close();
     await runner.close();
@@ -215,5 +256,76 @@ fs.writeFileSync(path.join(outDir, "home-desktop.webp"), data);
     else process.env.FUTURE_WORKER_HOME = prevHome;
     fs.rmSync(workspace, { recursive: true, force: true });
     fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("status job waits enforce the common schema maximum and the selected backend limit", async () => {
+  const workspace = makeTempDir("fw-status-ws-");
+  const workspaceId = workspaceIdForRoot(workspace);
+  const vmJobId = "a".repeat(43);
+  const visualJobId = "visual_" + "b".repeat(43);
+  const request = new AbortController();
+  const waits = [];
+  const result = { job_id: vmJobId, workspace_id: workspaceId, status: "succeeded" };
+  const vmJobs = {
+    waitLimit: 10,
+    get() { return result; },
+    async wait(ws, id, ms, signal) {
+      waits.push({ workspace: ws.id, id, ms, signal });
+      return result;
+    }
+  };
+  const visualQaRunner = { waitLimit: 100, allows: () => false };
+  const { client, close } = await connectServer({
+    root: workspace, write: true, bashFull: false, vmJobs, visualQaRunner, requestSignal: request.signal
+  });
+
+  try {
+    const { tools } = await client.listTools();
+    const statusTool = tools.find(t => t.name === "status");
+    assert.equal(statusTool.inputSchema.properties.wait_ms.maximum, 100);
+
+    const list = await client.callTool({ name: "status", arguments: { kind: "jobs", workspace_id: workspaceId } });
+    assert.equal(list.isError, undefined);
+    assert.equal(list.structuredContent.listing_supported, false);
+    assert.deepEqual(list.structuredContent.listed_job_types, []);
+    assert.deepEqual(list.structuredContent.unlisted_job_types, ["vm"]);
+    assert.deepEqual(list.structuredContent.jobs, []);
+    const legacy = await client.callTool({
+      name: "workspace_job",
+      arguments: { action: "list", workspace_id: workspaceId }
+    });
+    assert.deepEqual(list, legacy);
+
+    const poll = await client.callTool({
+      name: "status",
+      arguments: { kind: "job", workspace_id: workspaceId, job_id: vmJobId, wait_ms: 100 }
+    });
+    assert.equal(poll.isError, undefined);
+    assert.deepEqual(poll.structuredContent, result);
+    assert.equal(waits.length, 1);
+    assert.equal(waits[0].ms, 10);
+    assert.equal(waits[0].workspace, workspaceId);
+    assert.equal(waits[0].id, vmJobId);
+    assert.ok(waits[0].signal instanceof AbortSignal);
+
+    const oversized = await client.callTool({
+      name: "status",
+      arguments: { kind: "job", workspace_id: workspaceId, job_id: vmJobId, wait_ms: 101 }
+    });
+    assert.equal(oversized.isError, true);
+    assert.equal(waits.length, 1);
+
+    const denied = await client.callTool({
+      name: "status",
+      arguments: { kind: "job", workspace_id: workspaceId, job_id: visualJobId }
+    });
+    assert.equal(denied.isError, true);
+    assert.match(denied.structuredContent.error, /Visual QA is not enabled/);
+    request.abort();
+    assert.equal(waits[0].signal.aborted, true);
+  } finally {
+    await close();
+    fs.rmSync(workspace, { recursive: true, force: true });
   }
 });

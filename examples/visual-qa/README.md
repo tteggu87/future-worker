@@ -14,7 +14,7 @@ npm ci && npm exec -- playwright install chromium --only-shell
 
 Use this directory as the Future Worker project. Follow the [English Drive setup guide](../../README.en.md#google-drive-visual-qa) or the [Korean guide](../../README.md#google-drive로-화면-검사). Run `node bin/future-worker.mjs visual-qa-init --workspace <PATH>` to create the Google Drive binding and workspace profile, then configure an approved `command` or `builtin-web` preset for this folder. Start `serve` with `--write --visual-qa`.
 
-Ask Gemini to call `visual_qa` (`action: "run"`) with a fresh `operation_id` and show the Drive folder and screenshot links. Reuse the operation ID if you retry the same run. Ask for `visual_qa` (`action: "latest"`) to retrieve the last published result without running the scripts again. Open the links with an account that has access to the Drive folder. To ask Gemini about the image contents, add the WebPs through **Add files → Add from Drive**, or download them and attach the files to the chat. [Gemini file attachments](https://support.google.com/gemini/answer/14903178)
+Ask Gemini to call `visual_qa` (`action: "run"`) with a fresh `operation_id` and show the Drive folder and screenshot links. Reuse the operation ID if you retry the same run. Ask for `status` (`kind: "visual_qa_latest"`) to retrieve the last published result without running the scripts again. Open the links with an account that has access to the Drive folder. To ask Gemini about the image contents, add the WebPs through **Add files → Add from Drive**, or download them and attach the files to the chat. [Gemini file attachments](https://support.google.com/gemini/answer/14903178)
 
 ## Capture report
 

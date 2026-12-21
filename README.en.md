@@ -38,10 +38,12 @@
 | --- | --- |
 | **Multi-Workspace & Discovery** | `list_workspaces`, `open_workspace`, `tree`, ripgrep structured `search` (`auto`/`text`/`symbol`/`references`/`impact`), repository & symbol map `inspect_workspace` |
 | **Precision Reads & Atomic Edits** | Batch & `outline` mode `read`, SHA-256 preimage-verified `write` / multi-file `apply_patch`, automatic secret redaction |
-| **Rollback & Git** | Protected mutation journal with dry-run preview `checkpoint` (`list`/`restore`), unified `git` (`status`/`diff`/`log`/`impact`), published skills via `load_skill` |
+| **Rollback & Git** | Protected mutation journal via `status` (`checkpoints`) and dry-run preview via `checkpoint` (`restore`), unified `git` (`status`/`diff`/`log`/`impact`), published skills via `load_skill` |
 | **Tiered Bash Execution** | Allowlisted **Safe Bash** (`--bash-safe`, with batch check execution) and full host shell **Full Bash** (`--bash-full`) |
-| **Visual QA & Google Drive** | `visual_qa` (`run`/`latest`) / unified job queue `workspace_job` (`list`/`get`/`cancel`), Playwright `builtin-web` and `command` adapters, runtime audit, and Drive links to the overview, diffs, and individual captures |
+| **Visual QA & Google Drive** | Capture runs via `visual_qa` (`run`), read-only `status` (`visual_qa_presets`/`visual_qa_latest`/`jobs`/`job`), job cancellation via `workspace_job` (`cancel`), Playwright `builtin-web` and `command` adapters, runtime audit, and Drive links to the overview, diffs, and individual captures |
 | **Operations & Opt-in Extensions** | Bearer-authenticated `/healthz` + JSONL diagnostics, bundled skills (`skills/visual-qa`, `skills/gemini-frontend-design`), opt-in Codex Debate, Codex Tasks (+Git Publish), and isolated VM validation |
+
+Choose a supported `kind` in `status` to read state from enabled backends. Supply `workspace_id` for every lookup except checkpoints in a single-workspace connection that allows implicit selection. The existing read actions in `checkpoint`, `visual_qa`, and `workspace_job` remain supported for compatibility.
 
 ---
 
@@ -183,11 +185,11 @@ When adding Visual QA to an existing connection, enroll Gemini with a fresh `--s
 
 ### Review the results
 
-Call `visual_qa` (`action: "run"`) without `preset` to list approved presets, then submit a named preset. The call waits up to 25 seconds by default. If the job is still running, pass the returned job ID to `workspace_job` (`action: "get"`). The completed response gives you a `Drive path` and clickable links to the folder and individual captures.
+Call `status` (`kind: "visual_qa_presets"`) to list approved presets, then submit a named preset to `visual_qa` (`action: "run"`). The call waits up to 25 seconds by default. If the job is still running, pass the returned job ID to `status` (`kind: "job"`). The completed response gives you a `Drive path` and clickable links to the folder and individual captures.
 
 - Open `00-overview-<project>.webp` for the resolutions, change status, and runtime issues across all shots.
 - When a changed shot includes `diff-<shot>.webp`, open it to compare the before and after captures and see the highlighted changes. Overview and diff images require `sharp`.
-- Check `runtimeAudit` for console errors, page errors, and horizontal overflow. To have Gemini inspect pixels, attach the relevant WebP files from Drive. Call `visual_qa` (`action: "latest"`) to reopen the last published run without recapturing.
+- Check `runtimeAudit` for console errors, page errors, and horizontal overflow. To have Gemini inspect pixels, attach the relevant WebP files from Drive. Call `status` (`kind: "visual_qa_latest"`) to reopen the last published run without recapturing.
 
 ---
 
@@ -218,7 +220,7 @@ All extensions require private operator-owned JSON configs stored outside worksp
 
 | CLI Flag | Capability |
 | --- | --- |
-| `--checkpoint-dir PATH` | Rollback journal (`checkpoint` `list`/`restore`); auto-isolated per workspace |
+| `--checkpoint-dir PATH` | Rollback journal (`status` `checkpoints`, `checkpoint` `restore`); auto-isolated per workspace |
 | `--skills-dir PATH` | Global skills directory (e.g. `~/.agents/skills`) loaded on explicit `load_skill` calls with zero-pollution pull, hot reload, fuzzy name matching, and `$FW_SKILLS_DIR` in Bash *(no OAuth re-enrollment)* |
 | `--skills-config PATH` | Published workspace skill catalog (bundled: `skills/visual-qa/`, `skills/gemini-frontend-design/`) |
 | `--diagnostics-log PATH` | Secret-redacted JSONL diagnostics alongside Bearer-authenticated `/healthz` |

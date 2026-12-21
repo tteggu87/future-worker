@@ -10,7 +10,7 @@ import type { PublishedSkills } from "../extensions/skillsCatalog.js";
 import { repoTree } from "../fsOps.js";
 import { WorkspaceError, type Workspace } from "../guard.js";
 import { readBoundedText } from "../readPreview.js";
-import { searchWorkspace } from "../searchOps.js";
+import { readHint, searchWorkspace } from "../searchOps.js";
 import type { WorkspaceProject } from "../workspaceCatalog.js";
 import type { CheckpointJournal } from "./checkpoint.js";
 import { READ_ONLY_ANNOTATIONS, limitInt, parseBool, textResult,
@@ -70,6 +70,7 @@ function analysisTextLabel(value: string): string {
 }
 
 const STRUCTURED_SEARCH_SUMMARY_MAX_BYTES = 1800;
+const STRUCTURED_SEARCH_VIEW_MAX_BYTES = 6 * 1024;
 const STRUCTURED_SEARCH_GROUP_LABELS = [
   ["definitions", "Definitions"],
   ["references", "References"],
@@ -79,46 +80,58 @@ const STRUCTURED_SEARCH_GROUP_LABELS = [
   ["other", "Other"]
 ] as const;
 
-function structuredSearchSummaryText(analysis: StructuredSearchResult): string {
-  const unavailableKey = analysis.cache.key === "disabled" || analysis.cache.key === "unavailable";
-  const lexicalOnlyKey = analysis.cache.key === "lexical-only" || analysis.cache.key === "regex-skipped";
-  const warnings = [...new Set(analysis.warnings.filter(Boolean))];
-  const lines: string[] = [];
-
-  if (unavailableKey || lexicalOnlyKey) {
-    lines.push(unavailableKey
-      ? "Analysis — unavailable (lexical results only)"
-      : `Analysis — ${analysis.intent} (lexical results only)`);
-  } else {
-    lines.push(`Analysis — ${analysis.intent}${analysis.coverage.truncated ? " (partial)" : ""}`);
-    const counts = STRUCTURED_SEARCH_GROUP_LABELS
-      .map(([key, label]) => [analysis.groups[key].length, label.toLowerCase()] as const)
-      .filter(([count]) => count > 0)
-      .map(([count, label]) => `${count} ${label}`);
-    lines.push(counts.length ? `Returned — ${counts.join(", ")}` : "Returned — no structured matches");
-    for (const [key, label] of STRUCTURED_SEARCH_GROUP_LABELS) {
-      const items = analysis.groups[key];
-      if (!items.length) continue;
-      const sample = items.slice(0, 2).map((item) => {
-        const inferred = item.confidence !== "strong" || item.reasons.some((reason) => /relationship|inferred|related/i.test(reason));
-        return `${analysisTextLabel(item.path)}:${item.line}${inferred ? " (inferred)" : ""}`;
-      });
-      lines.push(`${label} — ${sample.join(", ")}`);
-    }
-  }
-  for (const warning of warnings.slice(0, 3)) {
-    lines.push(`Warning — ${analysisTextLabel(warning)}`);
-  }
-
+function boundedSearchLines(lines: string[], maxBytes: number): string[] {
   const bounded: string[] = [];
   let usedBytes = 0;
   for (const line of lines) {
     const lineBytes = Buffer.byteLength(line, "utf8") + (bounded.length ? 1 : 0);
-    if (usedBytes + lineBytes > STRUCTURED_SEARCH_SUMMARY_MAX_BYTES) break;
+    if (usedBytes + lineBytes > maxBytes) {
+      const remaining = maxBytes - usedBytes - (bounded.length ? 1 : 0) - Buffer.byteLength("…");
+      if (remaining > 0) {
+        const prefix = new TextDecoder().decode(Buffer.from(line).subarray(0, remaining), { stream: true });
+        bounded.push(prefix + "…");
+      }
+      break;
+    }
     bounded.push(line);
     usedBytes += lineBytes;
   }
-  return bounded.join("\n");
+  return bounded;
+}
+
+function structuredSearchText(analysis: StructuredSearchResult, grouped: boolean): string {
+  const statusLabels = {
+    ok: "",
+    partial: " (partial)",
+    lexical_fallback: " (lexical fallback, lexical results only)",
+    disabled: " (disabled, lexical results only)",
+    error: " (error, lexical results only)"
+  };
+  const header = [`Analysis — ${analysis.intent}${statusLabels[analysis.status]}`];
+  const groups = STRUCTURED_SEARCH_GROUP_LABELS.filter(([key]) => analysis.groups[key].length);
+  const maxBytes = grouped ? STRUCTURED_SEARCH_VIEW_MAX_BYTES : STRUCTURED_SEARCH_SUMMARY_MAX_BYTES;
+  const warnings = boundedSearchLines(
+    [...new Set([...analysis.warnings, ...analysis.coverage.warnings].filter(Boolean))]
+      .map(warning => `Warning — ${analysisTextLabel(warning)}`),
+    Math.floor(maxBytes / 3)
+  );
+  const footer = grouped ? [...warnings, readHint(analysis.matches).trim()] : warnings;
+  if (groups.length) {
+    header.push(`Returned — ${groups.map(([key, label]) => `${analysis.groups[key].length} ${label.toLowerCase()}`).join(", ")}`);
+  } else if (analysis.status === "ok" || analysis.status === "partial") {
+    header.push("Returned — no structured matches");
+  }
+  const groupBudget = Math.floor((maxBytes - Buffer.byteLength([...header, ...footer].join("\n")) - groups.length) / Math.max(1, groups.length));
+  const sections = groups.flatMap(([key, label]) => {
+    const items = analysis.groups[key];
+    const location = (item: StructuredSearchResult["matches"][number]) =>
+      `${analysisTextLabel(item.path)}:${item.line}`;
+    const inference = (item: StructuredSearchResult["matches"][number]) => item.confidence === "inferred" ? " (inferred)" : "";
+    return grouped
+      ? boundedSearchLines([label, ...items.map(item => `${location(item)}:${inference(item)} ${analysisTextLabel(item.text.trim())}`)], groupBudget)
+      : boundedSearchLines([`${label} — ${items.slice(0, 2).map(item => location(item) + inference(item)).join(", ")}`], groupBudget);
+  });
+  return [...header, ...sections, ...footer].join("\n");
 }
 
 function analysisTextExamples(
@@ -493,9 +506,13 @@ export function registerWorkspaceTools(
     };
     if (result.coverage) structured.coverage = result.coverage;
     if (result.analysis) structured.analysis = result.analysis;
-    const text = result.analysis
-      ? `${result.text}\n\n${structuredSearchSummaryText(result.analysis)}`
-      : result.text;
+    let text = result.text;
+    if (result.analysis) {
+      const grouped = result.analysis.status === "ok" && result.analysis.matches.length > 0 &&
+        !args.glob && !parseBool(args.include_hidden, false) && !parseBool(args.include_ignored, false);
+      const analysisText = structuredSearchText(result.analysis, grouped);
+      text = grouped ? analysisText : `${result.text}\n\n${analysisText}`;
+    }
     return textResult(text, structured);
   });
 

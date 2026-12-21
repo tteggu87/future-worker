@@ -4,6 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { createFutureWorkerServer } from '../dist/mcp.js';
+import { workspaceIdForRoot } from '../dist/guard.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { parseGeminiDebateSettings } from '../dist/extensions/geminiCodexDebate.js';
 import { parseCodexTaskSettings } from '../dist/extensions/geminiCodexTasks.js';
@@ -59,7 +62,8 @@ test('Phase 4 extensions remain strictly opt-in and register cleanly when config
         for (const optIn of [
           'codex_debate', 'get_codex_debate', 'cancel_codex_debate',
           'run_codex_task', 'apply_job_changes', 'git_publish',
-          'run_validation_preset', 'run_workspace_command', 'apply_vm_review_diff'
+          'run_validation_preset', 'run_workspace_command', 'apply_vm_review_diff',
+          'status', 'checkpoint_list', 'get_latest_visual_qa'
         ]) {
           assert.equal(names.has(optIn), false, `${optIn} should not be registered by default`);
         }
@@ -134,10 +138,16 @@ test('Phase 4 extensions remain strictly opt-in and register cleanly when config
           'codex_debate', 'get_codex_debate', 'cancel_codex_debate',
           'run_codex_task', 'apply_job_changes',
           'run_validation_preset', 'run_workspace_command', 'apply_vm_review_diff',
-          'visual_qa', 'get_latest_visual_qa', 'workspace_job'
+          'visual_qa', 'status', 'workspace_job'
         ]) {
           assert.equal(names.has(expected), true, `Expected ${expected} to be registered`);
         }
+
+        assert.equal(names.has('checkpoint_list'), false);
+        assert.equal(names.has('get_latest_visual_qa'), false);
+        const statusTool = tools.find(t => t.name === 'status');
+        assert.deepEqual(statusTool.inputSchema.properties.kind.enum,
+          ['visual_qa_latest', 'visual_qa_presets', 'jobs', 'job']);
 
         const opened = await conn.client.callTool({ name: 'open_workspace', arguments: {} });
         assert.equal(opened.isError, undefined);
@@ -152,6 +162,11 @@ test('Phase 4 extensions remain strictly opt-in and register cleanly when config
         assert.equal(jobsRes.structuredContent.listing_supported, true);
         assert.deepEqual(jobsRes.structuredContent.listed_job_types, ['visual_qa', 'codex_task']);
         assert.deepEqual(jobsRes.structuredContent.unlisted_job_types, ['vm']);
+        const statusRes = await conn.client.callTool({
+          name: 'status',
+          arguments: { workspace_id: workspaceId, kind: 'jobs' }
+        });
+        assert.deepEqual(statusRes, jobsRes);
       } finally {
         await conn.close();
       }
@@ -161,5 +176,69 @@ test('Phase 4 extensions remain strictly opt-in and register cleanly when config
   } finally {
     fs.rmSync(workspace, { recursive: true, force: true });
     fs.rmSync(configDir, { recursive: true, force: true });
+  }
+});
+
+test('status registration follows enabled backends and keeps checkpoint-only workspace selection in mixed environments', async () => {
+  const workspace = makePrivateDir('fw-status-mixed-');
+  const workspaceId = workspaceIdForRoot(workspace);
+  const vmJobs = { waitLimit: 0 };
+  const checkpointStore = {
+    appliesTo: () => true,
+    async list(ws, limit, options) {
+      assert.equal(ws.id, workspaceId);
+      assert.equal(limit, 30);
+      assert.equal(options.restrictPaths, true);
+      return [];
+    }
+  };
+
+  async function withClient(options, callback) {
+    const server = createFutureWorkerServer({ root: workspace, write: true, bashFull: false, ...options });
+    const client = new Client({ name: 'status-optin-test', version: '1.0.0' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+    try {
+      const { tools } = await client.listTools();
+      assert.equal(tools.some(t => t.name === 'checkpoint_list' || t.name === 'get_latest_visual_qa'), false);
+      await callback(client, tools.find(t => t.name === 'status'));
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  }
+
+  try {
+    await withClient({}, async (_client, status) => assert.equal(status, undefined));
+    await withClient({ vmJobs }, async (client, status) => {
+      assert.deepEqual(status.inputSchema.properties.kind.enum, ['jobs', 'job']);
+      const result = await client.callTool({ name: 'status', arguments: { kind: 'jobs', workspace_id: workspaceId } });
+      assert.equal(result.isError, undefined);
+      assert.deepEqual(result.structuredContent, {
+        workspace_id: workspaceId,
+        jobs: [],
+        listing_supported: false,
+        listed_job_types: [],
+        unlisted_job_types: ['vm']
+      });
+    });
+    await withClient({ vmJobs, checkpointStore }, async (client, status) => {
+      assert.deepEqual(status.inputSchema.properties.kind.enum, ['checkpoints', 'jobs', 'job']);
+      assert.equal(status.inputSchema.required.includes('workspace_id'), false);
+      const checkpoints = await client.callTool({ name: 'status', arguments: { kind: 'checkpoints', limit: 30 } });
+      assert.equal(checkpoints.isError, undefined);
+      assert.deepEqual(checkpoints.structuredContent.checkpoints, []);
+      const invalidLimit = await client.callTool({
+        name: 'status',
+        arguments: { kind: 'jobs', workspace_id: workspaceId, limit: 21 }
+      });
+      assert.equal(invalidLimit.isError, true);
+      assert.match(invalidLimit.structuredContent.error, /between 1 and 20/);
+      const missingWorkspace = await client.callTool({ name: 'status', arguments: { kind: 'jobs' } });
+      assert.equal(missingWorkspace.isError, true);
+      assert.match(missingWorkspace.structuredContent.error, /workspace_id is required/);
+    });
+  } finally {
+    fs.rmSync(workspace, { recursive: true, force: true });
   }
 });

@@ -38,7 +38,21 @@ const TEST_PATTERNS = [/(^|\/)(__tests__|test|tests|spec)\//i, /\.(test|spec)\.[
 const PYTHON_TEST_NAME = /^(?:test_.*|.*_test)\.py$/;
 const GENERATED_PATTERNS = [/(^|\/)(generated|vendor|vendors|third_party)\//i, /\.generated\./i, /\.g\.(cs|dart)$/i];
 const INFRA_PATTERNS = [/(^|\/)(\.github|infra|infrastructure|terraform|deploy|k8s|helm)\//i, /(^|\/)Dockerfile$/i];
-const CONFIG_NAMES = new Set(["package.json", "tsconfig.json", "pyproject.toml", "Cargo.toml", "go.mod", "pom.xml", "build.gradle", "build.gradle.kts", "Package.swift"]);
+const CONFIG_NAMES = new Set(["tsconfig.json"]);
+const PROJECT_MANIFESTS: readonly { projectType: string; names?: string[]; extensions?: string[] }[] = [
+  { projectType: "node", names: ["package.json"] },
+  { projectType: "python", names: ["pyproject.toml", "requirements.txt"] },
+  { projectType: "go", names: ["go.mod"] },
+  { projectType: "rust", names: ["cargo.toml"] },
+  { projectType: "swift", names: ["package.swift"] },
+  { projectType: "jvm", names: ["pom.xml", "build.gradle", "build.gradle.kts"] },
+  { projectType: "dotnet", extensions: [".csproj", ".sln"] },
+  { projectType: "native", names: ["makefile", "cmakelists.txt"] },
+  { projectType: "ruby", names: ["gemfile"] },
+  { projectType: "php", names: ["composer.json"] },
+  { projectType: "deno", names: ["deno.json", "deno.jsonc"] },
+  { projectType: "nix", names: ["flake.nix"] }
+];
 const ENTRYPOINT_NAMES = new Set(["index.ts", "index.js", "main.ts", "main.js", "main.py", "main.go", "main.rs", "lib.rs", "App.swift", "Program.cs"]);
 
 export function classifyLanguage(filePath: string): AnalysisLanguage {
@@ -53,8 +67,21 @@ export function isEntrypoint(filePath: string): boolean {
   return ENTRYPOINT_NAMES.has(path.basename(filePath));
 }
 
+function manifestProjectType(filePath: string): string | undefined {
+  const basename = path.basename(filePath).toLowerCase();
+  const extension = path.extname(basename);
+  return PROJECT_MANIFESTS.find((manifest) =>
+    manifest.names?.includes(basename) || manifest.extensions?.includes(extension)
+  )?.projectType;
+}
+
+export function isManifestFile(filePath: string): boolean {
+  return manifestProjectType(filePath) !== undefined;
+}
+
 export function classifyFileRole(filePath: string, language = classifyLanguage(filePath)): AnalysisFileRole {
   const basename = path.basename(filePath);
+  if (isManifestFile(filePath)) return "config";
   if (isGeneratedFile(filePath)) return "generated";
   if (TEST_PATTERNS.some((pattern) => pattern.test(filePath)) || (language === "python" && PYTHON_TEST_NAME.test(basename))) return "test";
   if (CONFIG_NAMES.has(basename) || /(^|\/)(config|configs)\//i.test(filePath)) return "config";
@@ -65,17 +92,8 @@ export function classifyFileRole(filePath: string, language = classifyLanguage(f
 }
 
 export function detectProjectTypes(files: InventoryFile[]): string[] {
-  const names = new Set(files.map((file) => path.basename(file.path)));
-  const detected: string[] = [];
-  if (names.has("package.json")) detected.push("node");
-  if (names.has("pyproject.toml") || names.has("requirements.txt")) detected.push("python");
-  if (names.has("go.mod")) detected.push("go");
-  if (names.has("Cargo.toml")) detected.push("rust");
-  if (names.has("Package.swift")) detected.push("swift");
-  if (names.has("pom.xml") || names.has("build.gradle") || names.has("build.gradle.kts")) detected.push("jvm");
-  if (files.some((file) => file.path.endsWith(".sln") || file.path.endsWith(".csproj"))) detected.push("dotnet");
-  if (names.has("CMakeLists.txt") || names.has("Makefile")) detected.push("native");
-  return detected;
+  const detected = new Set(files.map((file) => manifestProjectType(file.path)));
+  return PROJECT_MANIFESTS.map(({ projectType }) => projectType).filter((projectType) => detected.has(projectType));
 }
 
 export function detectRiskSignals(filePath: string): string[] {

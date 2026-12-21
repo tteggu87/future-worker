@@ -7,7 +7,7 @@ import { getCachedWorkspaceAnalysis, invalidateWorkspaceAnalysis, setCachedWorks
 import { extractWorkspaceFiles } from "./extract.js";
 import { buildRelationships } from "./graph.js";
 import { inventoryWorkspace } from "./inventory.js";
-import { classifySearchIntent, emptySearchGroups, groupForFile, sortStructuredMatches } from "./rank.js";
+import { classifySearchIntent, emptySearchGroups, groupForFile, rankImportantFiles, sortStructuredMatches } from "./rank.js";
 import { DEFAULT_ANALYSIS_LIMITS, type AnalysisSearchIntent, type StructuredSearchMatch, type StructuredSearchResult, type WorkspaceAnalysis } from "./types.js";
 
 function cacheKey(
@@ -18,43 +18,6 @@ function cacheKey(
   mode: "summary" | "symbols" | "full"
 ): string {
   return `${workspace.id}:${JSON.stringify([scope, mode, inventory.fingerprint, inventory.coverage.truncated, config.analysisLimits ?? DEFAULT_ANALYSIS_LIMITS])}`;
-}
-
-const PROJECT_MANIFEST_NAMES = new Set([
-  "package.json",
-  "pyproject.toml",
-  "cargo.toml",
-  "go.mod",
-  "pom.xml",
-  "build.gradle",
-  "build.gradle.kts",
-  "gemfile",
-  "composer.json",
-  "makefile",
-  "cmakelists.txt"
-]);
-
-function rankImportantFiles(files: WorkspaceAnalysis["files"], scope: string): string[] {
-  const prefix = scope === "." ? "" : `${scope}/`;
-  const candidates = files.filter((file) => file.role === "config" || /(^|\/)(README|AGENTS)\.md$/i.test(file.path));
-  const scored = candidates.map((file) => {
-    const relative = file.path === scope ? file.path : (prefix && file.path.startsWith(prefix) ? file.path.slice(prefix.length) : file.path);
-    const parts = relative.split("/");
-    const depth = Math.max(0, parts.length - 1);
-    const base = (parts[parts.length - 1] ?? "").toLowerCase();
-    const isAgents = base === "agents.md";
-    const isReadme = base === "readme.md";
-    const isManifest = PROJECT_MANIFEST_NAMES.has(base);
-    let tier = 5;
-    if (depth === 0 && isAgents) tier = 0;
-    else if (depth === 0 && (isManifest || isReadme)) tier = 1;
-    else if (depth === 0 && file.role === "config") tier = 2;
-    else if (isManifest) tier = 3;
-    else if (file.role === "config") tier = 4;
-    return { path: file.path, tier, depth };
-  });
-  scored.sort((a, b) => a.tier - b.tier || a.depth - b.depth || a.path.localeCompare(b.path));
-  return scored.map((entry) => entry.path);
 }
 
 function areasFor(files: WorkspaceAnalysis["files"], scope: string): WorkspaceAnalysis["areas"] {
@@ -83,10 +46,14 @@ function projectAnalysis(
   }
 ): WorkspaceAnalysis {
   const { includeSymbols, includeRelationships, inventoryCoverage, key, hit } = options;
+  const importantFiles = !includeRelationships && base.relationships.length > 0
+    ? rankImportantFiles(base.files, base.scope)
+    : base.importantFiles;
   if (!includeSymbols && !includeRelationships) {
     const warnings = [...inventoryCoverage.warnings];
     return {
       ...base,
+      importantFiles,
       symbols: [],
       relationships: [],
       coverage: {
@@ -111,6 +78,7 @@ function projectAnalysis(
   });
   return {
     ...base,
+    importantFiles,
     symbols,
     relationships,
     coverage: {
@@ -175,7 +143,7 @@ export async function inspectWorkspace(
     languages,
     projectTypes: detectProjectTypes(inventory.files),
     entrypoints: inventory.files.filter((file) => file.entrypoint).map((file) => file.path),
-    importantFiles: rankImportantFiles(inventory.files, scope),
+    importantFiles: rankImportantFiles(inventory.files, scope, mode === "full" ? canonicalRelationships : undefined),
     areas: areasFor(inventory.files, scope),
     files: inventory.files,
     symbols: canonicalSymbols,
@@ -224,6 +192,7 @@ export async function searchWorkspaceStructured(
     const warnings = ["Grouped results are unavailable for regular expression searches. Lexical regex matching remains delegated to ripgrep."];
     return {
       schemaVersion: 1,
+      status: "lexical_fallback",
       query,
       intent,
       groups,
@@ -320,7 +289,7 @@ export async function searchWorkspaceStructured(
           found.push({
             path: file.path,
             line: index + 1,
-            text: redactSensitiveText(line.trim().slice(0, 400)),
+            text: redactSensitiveText(line.trim()).slice(0, 400),
             group,
             score: isDefinition ? 190 : file.role === "test" ? 160 : 100,
             reasons,
@@ -403,8 +372,10 @@ export async function searchWorkspaceStructured(
   if (candidateLimitReached) warnings.push(`Grouped search retained the first ${candidateLimit} candidates before ranking.`);
 
   for (const match of sortStructuredMatches(matches).slice(0, resultLimit)) groups[match.group].push(match);
+  const truncated = analysis.coverage.truncated || searchBudgetReached || candidateLimitReached || skippedFiles > 0;
   return {
     schemaVersion: 1,
+    status: truncated ? "partial" : "ok",
     query,
     intent,
     groups,
@@ -413,7 +384,7 @@ export async function searchWorkspaceStructured(
       ...analysis.coverage,
       analyzedFiles: Math.max(analysis.coverage.analyzedFiles, scannedFiles),
       scannedBytes: Math.max(analysis.coverage.scannedBytes, scannedBytes),
-      truncated: analysis.coverage.truncated || searchBudgetReached || candidateLimitReached || skippedFiles > 0,
+      truncated,
       warnings
     },
     warnings,

@@ -7,11 +7,14 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { startBackend } from '../dist/http.js';
+import { createFutureWorkerServer } from '../dist/mcp.js';
 import { PathGuard } from '../dist/guard.js';
+import { classifyFileRole, isManifestFile } from '../dist/analysis/classify.js';
 import { searchWorkspaceStructured } from '../dist/analysis/index.js';
 
-async function withServer(setupOptions, verify) {
+async function withServer(setupOptions, verify, { inMemory = false } = {}) {
   const scratch = await mkdtemp(join(tmpdir(), 'future-worker-dev-'));
   const root = join(scratch, 'app');
   const second = join(scratch, 'lib');
@@ -36,12 +39,18 @@ async function withServer(setupOptions, verify) {
     const opts = typeof setupOptions === 'function'
       ? setupOptions({ root: canonicalRoot, second: canonicalSecond, checkpointsDir })
       : { root: canonicalRoot, write: false, bashFull: false, ...setupOptions };
-    const backend = await startBackend(opts);
+    const backend = inMemory ? createFutureWorkerServer(opts) : await startBackend(opts);
     const client = new Client({ name: 'future-worker-dev-test', version: '0.1.0' });
     try {
-      await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${backend.port}/mcp`), {
-        requestInit: { headers: { Authorization: `Bearer ${backend.token}` } }
-      }));
+      if (inMemory) {
+        const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+        await backend.connect(serverTransport);
+        await client.connect(clientTransport);
+      } else {
+        await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${backend.port}/mcp`), {
+          requestInit: { headers: { Authorization: `Bearer ${backend.token}` } }
+        }));
+      }
       await verify({ client, root: canonicalRoot, second: canonicalSecond, checkpointsDir });
     } finally {
       await client.close();
@@ -88,6 +97,52 @@ test('batch read, outline mode, inspect_workspace, and multi-workspace selection
   });
 });
 
+test('checkpoint status supports implicit single-workspace selection and rejects unrelated options', async () => {
+  await withServer(({ root, checkpointsDir }) => ({
+    root, write: true, bashFull: false, checkpoints: [{ root, directory: checkpointsDir }]
+  }), async ({ client }) => {
+    const { tools } = await client.listTools();
+    const status = tools.find(t => t.name === 'status');
+    assert.equal(status.title, 'Workspace Status');
+    assert.deepEqual(status.annotations, { readOnlyHint: true, openWorldHint: false, destructiveHint: false });
+    assert.deepEqual(status.inputSchema.properties.kind.enum, ['checkpoints']);
+    assert.ok(!status.inputSchema.required.includes('workspace_id'));
+    assert.ok(!tools.some(t => t.name === 'checkpoint_list'));
+    const readOnly = await call(client, 'status', { kind: 'checkpoints', limit: 30 });
+    const legacy = await call(client, 'checkpoint', { action: 'list', limit: 30 });
+    assert.equal(readOnly.isError, undefined);
+    assert.deepEqual(readOnly.structuredContent, legacy.structuredContent);
+    assert.deepEqual(readOnly.content, legacy.content);
+    for (const unexpected of [{ suite: 'demo' }, { job_id: 'job_0123456789abcdef' }, { status: 'running' }, { wait_ms: 0 }]) {
+      const response = await call(client, 'status', { kind: 'checkpoints', ...unexpected });
+      assert.equal(response.isError, true);
+      assert.match(response.content[0].text, new RegExp(Object.keys(unexpected)[0]));
+    }
+    assert.equal((await call(client, 'status', { kind: 'checkpoints', limit: 31 })).isError, true);
+  }, { inMemory: true });
+});
+
+test('checkpoint status requires an explicit workspace in multi-root connections and respects checkpoint availability', async () => {
+  await withServer(({ root, second, checkpointsDir }) => ({
+    root, roots: [root, second], write: true, bashFull: false,
+    writableRoots: [root], checkpoints: [{ root, directory: checkpointsDir }]
+  }), async ({ client }) => {
+    const { tools } = await client.listTools();
+    const status = tools.find(t => t.name === 'status');
+    assert.ok(status.inputSchema.required.includes('workspace_id'));
+    const { structuredContent: { available_roots } } = await call(client, 'list_workspaces');
+    const app = available_roots.find(root => root.name === 'app');
+    const lib = available_roots.find(root => root.name === 'lib');
+    assert.equal((await call(client, 'status', { kind: 'checkpoints' })).isError, true);
+    const allowed = await call(client, 'status', { kind: 'checkpoints', workspace_id: app.workspace_id });
+    assert.equal(allowed.isError, undefined);
+    assert.deepEqual(allowed.structuredContent.checkpoints, []);
+    const denied = await call(client, 'status', { kind: 'checkpoints', workspace_id: lib.workspace_id });
+    assert.equal(denied.isError, true);
+    assert.match(denied.content[0].text, /Checkpoints are unavailable/);
+  }, { inMemory: true });
+});
+
 test('apply_patch, git status/diff/log/impact, and checkpoint list/restore work end-to-end', async () => {
   await withServer(({ root, checkpointsDir }) => ({
     root, write: true, bashFull: false,
@@ -127,20 +182,16 @@ test('apply_patch, git status/diff/log/impact, and checkpoint list/restore work 
     assert.match(git.content[0].text, /src\/math\.ts/);
     assert.match(git.content[0].text, /Initial commit/);
 
-    const { tools } = await client.listTools();
-    const checkpointListTool = tools.find(t => t.name === 'checkpoint_list');
-    assert.ok(checkpointListTool, 'Expected checkpoint_list to be registered');
-    assert.equal(checkpointListTool.annotations?.readOnlyHint, true);
-    assert.equal(checkpointListTool.annotations?.destructiveHint, false);
-
-    const cpListReadOnly = await call(client, 'checkpoint_list', { workspace_id });
+    const cpListReadOnly = await call(client, 'status', { kind: 'checkpoints' });
     assert.equal(cpListReadOnly.isError, undefined);
     assert.equal(cpListReadOnly.structuredContent.checkpoints.length, 1);
+    assert.equal(cpListReadOnly.structuredContent.workspace_id, workspace_id);
 
     const cpList = await call(client, 'checkpoint', { workspace_id, action: 'list' });
     assert.equal(cpList.isError, undefined);
     assert.equal(cpList.structuredContent.checkpoints.length, 1);
-    assert.equal(cpListReadOnly.structuredContent.checkpoints[0].checkpoint_id, cpList.structuredContent.checkpoints[0].checkpoint_id);
+    assert.deepEqual(cpListReadOnly.structuredContent, cpList.structuredContent);
+    assert.deepEqual(cpListReadOnly.content, cpList.content);
     const cpId = cpList.structuredContent.checkpoints[0].checkpoint_id;
 
     // Cross-action validation
@@ -318,17 +369,20 @@ test('inspect_workspace summary mode, late import resolution, prioritized git di
 
     const symbolSearch = await call(client, 'search', { workspace_id, query: 'add', intent: 'symbol' });
     assert.equal(symbolSearch.isError, undefined);
-    assert.match(symbolSearch.content[0].text, /Analysis — symbol/);
-    assert.match(symbolSearch.content[0].text, /Definitions — src\/math\.ts:/);
+    assert.equal(symbolSearch.structuredContent.analysis.status, 'ok');
+    assert.match(symbolSearch.content[0].text, /^Analysis — symbol/);
+    assert.match(symbolSearch.content[0].text, /Definitions\nsrc\/math\.ts:\d+: export function add/);
 
     const impactSearch = await call(client, 'search', { workspace_id, query: 'add', intent: 'impact' });
     assert.equal(impactSearch.isError, undefined);
-    assert.match(impactSearch.content[0].text, /Analysis — impact/);
-    assert.match(impactSearch.content[0].text, /Definitions — src\/math\.ts:/);
-    assert.match(impactSearch.content[0].text, /References — src\/index\.ts:/);
+    assert.equal(impactSearch.structuredContent.analysis.status, 'ok');
+    assert.match(impactSearch.content[0].text, /^Analysis — impact/);
+    assert.match(impactSearch.content[0].text, /Definitions\nsrc\/math\.ts:/);
+    assert.match(impactSearch.content[0].text, /References\nsrc\/index\.ts:/);
 
     const regexStructured = await call(client, 'search', { workspace_id, query: 'add', regex: true, intent: 'symbol' });
     if (!regexStructured.isError) {
+      assert.equal(regexStructured.structuredContent.analysis.status, 'lexical_fallback');
       assert.match(regexStructured.content[0].text, /Analysis — .*lexical results only/);
       assert.match(regexStructured.content[0].text, /Warning — /);
     }
@@ -362,6 +416,94 @@ test('inspect_workspace summary mode, late import resolution, prioritized git di
     assert.equal(subImportant[1], 'packages/web/package.json');
     assert.ok(subImportant.indexOf('packages/web/package.json') < subImportant.indexOf('packages/web/docs/README.md'));
   });
+});
+
+test('manifest classification and important file highlights preserve diversity and overflow', async () => {
+  for (const manifest of [
+    'package.json', 'pyproject.toml', 'requirements.txt', 'Cargo.toml',
+    'go.mod', 'pom.xml', 'build.gradle', 'build.gradle.kts', 'Package.swift',
+    'Gemfile', 'composer.json', 'Makefile', 'CMakeLists.txt',
+    'deno.json', 'deno.jsonc', 'flake.nix', 'app.csproj', 'app.sln'
+  ]) {
+    assert.equal(isManifestFile(`packages/example/${manifest}`), true, manifest);
+    assert.equal(classifyFileRole(`packages/example/${manifest}`), 'config', manifest);
+  }
+  assert.equal(isManifestFile('tsconfig.json'), false);
+  assert.equal(classifyFileRole('tsconfig.json'), 'config');
+
+  await withServer({}, async ({ client, root }) => {
+    const listed = await call(client, 'list_workspaces');
+    const workspace_id = listed.structuredContent.available_roots[0].workspace_id;
+    const fixture = [
+      'AGENTS.md', 'README.md', 'tsconfig.json',
+      'packages/a/app.csproj', 'packages/a/deno.json', 'packages/a/Gemfile',
+      'packages/a/package.json', 'packages/b/deno.jsonc', 'packages/c/flake.nix',
+      'packages/a/AGENTS.md', 'packages/a/README.md',
+      'config/AGENTS.md', 'config/README.md',
+      ...Array.from({ length: 10 }, (_, i) => `docs/doc-${i}/README.md`)
+    ];
+    for (const file of fixture) {
+      const parts = file.split('/');
+      await mkdir(join(root, ...parts.slice(0, -1)), { recursive: true });
+      await writeFile(join(root, ...parts), 'example\n');
+    }
+    const inspect = (path) => call(client, 'inspect_workspace', { workspace_id, path, detail: 'summary' });
+    const result = await inspect('.');
+    assert.equal(result.isError, undefined);
+    const { important_files: important, files, project_types } = result.structuredContent;
+    assert.deepEqual(new Set(important), new Set(['package.json', ...fixture]));
+    assert.equal(important.length, fixture.length + 1);
+    assert.equal(important[0], 'AGENTS.md');
+    const highlights = important.slice(0, 10);
+    assert.equal(highlights.filter(file => file.startsWith('packages/a/')).length, 2);
+    assert.ok(highlights.includes('packages/b/deno.jsonc'));
+    assert.ok(highlights.includes('packages/c/flake.nix'));
+    assert.equal(highlights.filter(file => /\/(README|AGENTS)\.md$/.test(file)).length, 2);
+    assert.ok(highlights.includes('config/AGENTS.md'));
+    assert.ok(highlights.includes('config/README.md'));
+    assert.equal(files.find(file => file.path === 'config/README.md').role, 'config');
+    assert.equal(files.find(file => file.path === 'packages/a/app.csproj').role, 'config');
+    assert.ok(project_types.includes('dotnet'));
+    assert.ok(project_types.includes('deno'));
+    const overflow = important.slice(10);
+    assert.ok(overflow.indexOf('packages/a/Gemfile') < overflow.indexOf('docs/doc-0/README.md'));
+
+    // When the diversity pass yields nine candidates, the next sorted overflow
+    // candidate must occupy slot ten, and every subsequent candidate is retained.
+    await rm(join(root, 'tsconfig.json'));
+    const sparse = await inspect('.');
+    assert.equal(sparse.isError, undefined);
+    assert.equal(sparse.structuredContent.important_files[9], overflow[0]);
+    assert.deepEqual(sparse.structuredContent.important_files.slice(10), overflow.slice(1));
+    assert.deepEqual(new Set(sparse.structuredContent.important_files), new Set(important.filter(file => file !== 'tsconfig.json')));
+
+    const scoped = await inspect('packages/a');
+    assert.equal(scoped.isError, undefined);
+    assert.equal(scoped.structuredContent.important_files[0], 'packages/a/AGENTS.md');
+    assert.deepEqual(new Set(scoped.structuredContent.important_files.slice(1)), new Set(fixture.filter(file =>
+      file.startsWith('packages/a/') && !file.endsWith('/AGENTS.md')
+    )));
+  }, { inMemory: true });
+});
+
+test('detailed important file ranking uses incoming dependencies without changing warm summary ranking', async () => {
+  await withServer({}, async ({ client, root }) => {
+    const listed = await call(client, 'list_workspaces');
+    const workspace_id = listed.structuredContent.available_roots[0].workspace_id;
+    await mkdir(join(root, 'config'));
+    await writeFile(join(root, 'config', 'alpha.ts'), 'export const alpha = 1;\n');
+    await writeFile(join(root, 'config', 'zeta.ts'), 'export const zeta = 2;\n');
+    await writeFile(join(root, 'src', 'uses-config.ts'), 'import { zeta } from "../config/zeta.js";\nexport const result = zeta;\n');
+
+    const full = await call(client, 'inspect_workspace', { workspace_id, detail: 'full' });
+    assert.equal(full.isError, undefined);
+    assert.ok(full.structuredContent.relationships.some(r => r.to === 'config/zeta.ts'));
+    assert.deepEqual(full.structuredContent.important_files.filter(file => file.startsWith('config/')), ['config/zeta.ts', 'config/alpha.ts']);
+    const summary = await call(client, 'inspect_workspace', { workspace_id, detail: 'summary' });
+    assert.equal(summary.isError, undefined);
+    assert.equal(summary.structuredContent.cache.hit, true);
+    assert.deepEqual(summary.structuredContent.important_files.filter(file => file.startsWith('config/')), ['config/alpha.ts', 'config/zeta.ts']);
+  }, { inMemory: true });
 });
 
 test('structured search continues past batch 1 even when selection budget is reached', async () => {
@@ -399,9 +541,99 @@ test('structured search continues past batch 1 even when selection budget is rea
       intent: 'text'
     });
     assert.ok(res.warnings.some(w => w.includes('file or byte limit')));
+    assert.equal(res.status, 'partial');
     assert.ok(res.matches.some(m => m.path === 'src/batch_35.ts'));
     assert.equal(res.coverage.analyzedFiles, 40);
+    const regex = await searchWorkspaceStructured(config, guard, workspace, { query: 'needle', regex: true });
+    assert.equal(regex.status, 'lexical_fallback');
+    assert.ok(regex.warnings.length > 0);
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }
+});
+
+test('structured search renders one bounded grouped view and preserves lexical text for incomplete or filtered results', async () => {
+  await withServer({}, async ({ client, root }) => {
+    const workspace_id = (await call(client, 'list_workspaces')).structuredContent.available_roots[0].workspace_id;
+    const lexical = await call(client, 'search', { workspace_id, query: 'add' });
+    assert.equal(lexical.isError, undefined);
+    assert.equal(lexical.structuredContent.analysis, undefined);
+    assert.equal(lexical.content[0].text, [
+      ...lexical.structuredContent.matches.map(match => `${match.path}:${match.line}: ${match.text}`),
+      'For surrounding lines use read with the matching path and around_line set to the line number.'
+    ].join('\n'));
+
+    for (const intent of ['symbol', 'impact']) {
+      const result = await call(client, 'search', { workspace_id, query: 'add', intent });
+      assert.equal(result.isError, undefined);
+      assert.equal(result.structuredContent.analysis.status, 'ok');
+      assert.deepEqual(result.structuredContent.matches, lexical.structuredContent.matches);
+      assert.ok(result.content[0].text.startsWith(`Analysis — ${intent}\nReturned — `));
+      assert.match(result.content[0].text, /Definitions\nsrc\/math\.ts:1: export function add/);
+      assert.match(result.content[0].text, /References\nsrc\/index\.ts:1: import/);
+      assert.match(result.content[0].text, /For surrounding lines use read/);
+      for (const match of lexical.structuredContent.matches) {
+        assert.equal(result.content[0].text.split(`${match.path}:${match.line}:`).length - 1, 1);
+      }
+    }
+
+    for (const filter of [{ glob: '**/index.ts' }, { include_hidden: true }, { include_ignored: true }]) {
+      const args = { workspace_id, query: 'add', ...filter };
+      const plain = await call(client, 'search', args);
+      const grouped = await call(client, 'search', { ...args, intent: 'symbol' });
+      assert.equal(grouped.structuredContent.analysis.status, 'ok');
+      assert.ok(grouped.content[0].text.startsWith(`${plain.content[0].text}\n\nAnalysis — symbol`));
+    }
+
+    const empty = { workspace_id, query: 'absentNeedle' };
+    const plainEmpty = await call(client, 'search', empty);
+    const groupedEmpty = await call(client, 'search', { ...empty, intent: 'symbol' });
+    assert.equal(groupedEmpty.structuredContent.analysis.status, 'ok');
+    assert.equal(groupedEmpty.structuredContent.analysis.matches.length, 0);
+    assert.ok(groupedEmpty.content[0].text.startsWith(`${plainEmpty.content[0].text}\n\nAnalysis — symbol`));
+
+    await writeFile(join(root, 'src', 'many.ts'), `   // repeatedNeedle ${'한'.repeat(200)}\n`.repeat(50));
+    const repeated = { workspace_id, query: 'repeatedNeedle' };
+    const bounded = await call(client, 'search', { ...repeated, intent: 'text' });
+    assert.equal(bounded.structuredContent.analysis.status, 'ok');
+    assert.ok(bounded.content[0].text.startsWith('Analysis — text'));
+    assert.ok(Buffer.byteLength(bounded.content[0].text) <= 6 * 1024);
+    assert.match(bounded.content[0].text, /For surrounding lines use read/);
+
+    const exposedPrefix = ['sk', 'ab'].join('-');
+    await writeFile(join(root, 'src', 'redacted.ts'), `${'// redactNeedle'.padEnd(394, ' ')}${exposedPrefix}cdef1234567890\n`);
+    const redacted = await call(client, 'search', { workspace_id, query: 'redactNeedle', intent: 'text' });
+    assert.equal(redacted.structuredContent.analysis.status, 'ok');
+    assert.ok(!redacted.content[0].text.includes(exposedPrefix));
+    assert.ok(!redacted.structuredContent.analysis.matches[0].text.includes(exposedPrefix));
+
+    const plainPartial = await call(client, 'search', { ...repeated, max_results: 1 });
+    const partial = await call(client, 'search', { ...repeated, max_results: 1, intent: 'text' });
+    assert.equal(partial.structuredContent.analysis.status, 'partial');
+    assert.ok(partial.content[0].text.startsWith(`${plainPartial.content[0].text}\n\nAnalysis — text (partial)`));
+    assert.equal(partial.content[0].text.split('Warning — ').length - 1, 1);
+
+    // Whitespace is a valid lexical query, but it is rejected by structured analysis.
+    const whitespace = { workspace_id, query: '   ' };
+    const plainWhitespace = await call(client, 'search', whitespace);
+    const failed = await call(client, 'search', { ...whitespace, intent: 'text' });
+    assert.equal(failed.structuredContent.analysis.status, 'error');
+    assert.ok(failed.content[0].text.startsWith(`${plainWhitespace.content[0].text}\n\nAnalysis — text (error`));
+    assert.match(failed.content[0].text, /Warning — Repository analysis unavailable/);
+  }, { inMemory: true });
+});
+
+test('disabled structured search reports its status and retains lexical matches', async () => {
+  await withServer({ analysisEnabled: false }, async ({ client }) => {
+    const workspace_id = (await call(client, 'list_workspaces')).structuredContent.available_roots[0].workspace_id;
+    const args = { workspace_id, query: 'add' };
+    const lexical = await call(client, 'search', args);
+    const structured = await call(client, 'search', { ...args, intent: 'symbol' });
+    assert.equal(structured.isError, undefined);
+    assert.equal(structured.structuredContent.analysis.status, 'disabled');
+    assert.deepEqual(structured.structuredContent.matches, lexical.structuredContent.matches);
+    assert.ok(structured.content[0].text.startsWith(`${lexical.content[0].text}\n\nAnalysis — symbol (disabled`));
+    assert.equal(structured.content[0].text.split('Warning — ').length - 1, 1);
+    assert.match(structured.content[0].text, /Warning — Repository analysis is disabled by configuration/);
+  }, { inMemory: true });
 });

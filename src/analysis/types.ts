@@ -121,9 +121,11 @@ export interface StructuredSearchMatch {
 }
 
 export type StructuredSearchGroups = Record<AnalysisResultGroup, StructuredSearchMatch[]>;
+export type StructuredSearchStatus = "ok" | "partial" | "lexical_fallback" | "disabled" | "error";
 
 export interface StructuredSearchResult {
   schemaVersion: 1;
+  status: StructuredSearchStatus;
   query: string;
   intent: Exclude<AnalysisSearchIntent, "auto">;
   groups: StructuredSearchGroups;

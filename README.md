@@ -40,10 +40,12 @@
 | --- | --- |
 | **다중 워크스페이스 & 탐색** | `list_workspaces`, `open_workspace`, `tree`, ripgrep 기반 구조화 `search`(`auto`/`text`/`symbol`/`references`/`impact`), 저장소 구조·심볼·의존성 맵 `inspect_workspace` |
 | **정밀 읽기 & 원자적 편집** | 배치·`outline` 모드 `read`, SHA-256 사전 검증 기반 `write` / 다중 파일 `apply_patch`, 민감 정보 자동 마스킹 |
-| **안전한 롤백 & Git** | 보호된 쓰기 이력 조회 및 드라이런 복구 `checkpoint`(`list`/`restore`), 통합 `git`(`status`/`diff`/`log`/`impact`), 워크스페이스 스킬 `load_skill` |
+| **안전한 롤백 & Git** | 보호된 쓰기 이력 조회 `status`(`checkpoints`) 및 드라이런 복구 `checkpoint`(`restore`), 통합 `git`(`status`/`diff`/`log`/`impact`), 워크스페이스 스킬 `load_skill` |
 | **단계별 Bash 실행** | 허용된 빌드·테스트·린트·타입체크 명령만 실행하는 **Safe Bash**(`--bash-safe`, 배치 실행 지원)와 일반 셸 **Full Bash**(`--bash-full`) |
-| **Visual QA & Google Drive** | `visual_qa`(`run`/`latest`) / 통합 작업 큐 `workspace_job`(`list`/`get`/`cancel`), Playwright `builtin-web`·`command` 어댑터, 콘솔·페이지 오류 및 가로 오버플로 검사, Drive의 전체 요약·변경 비교·개별 캡처 링크 |
+| **Visual QA & Google Drive** | 캡처 실행 `visual_qa`(`run`), 읽기 전용 `status`(`visual_qa_presets`/`visual_qa_latest`/`jobs`/`job`), 작업 취소 `workspace_job`(`cancel`), Playwright `builtin-web`·`command` 어댑터, 콘솔·페이지 오류 및 가로 오버플로 검사, Drive의 전체 요약·변경 비교·개별 캡처 링크 |
 | **운영 & 선택형 확장** | Bearer 인증 `/healthz` + JSONL 진단 로그, 번들 스킬(`skills/visual-qa`, `skills/gemini-frontend-design`), 선택형 Codex Debate · Codex Tasks(+Git Publish) · 격리 VM 검증 |
+
+상태 조회에는 활성화된 백엔드에 따라 `status`의 `kind`를 선택합니다. 단일 워크스페이스 연결에서 암시적 선택이 허용된 체크포인트 조회만 `workspace_id`를 생략할 수 있습니다. 기존 `checkpoint`, `visual_qa`, `workspace_job`의 조회 액션도 호환성을 위해 지원합니다.
 
 ---
 
@@ -155,7 +157,7 @@ Gemini 웹에서는 작업 성격에 따라 **Chat 모드**와 **Task 모드**�
 | 구조 파악 & 심층 검토 | `inspect_workspace`로 핵심 모듈을 파악하고, 인증 흐름에 보안 허점이 없는지 심층 검토해 줘. | Chat | `1+` |
 | Git 변경 영향 분석 | `git` 도구로 `status`, `diff`, `impact`를 한 번에 확인하고 리스크를 짚어 줘. | Chat | `1+` |
 | 다중 파일 기능 구현 | 로그인 폼에 이메일 검증을 추가하고 관련 테스트까지 수정한 뒤 `npm test` 통과까지 확인해 줘. | **Task** | `4` 또는 `3` |
-| 안전한 롤백 | `checkpoint`(`list`)로 방금 수정한 이력을 보고 `restore` 미리보기를 보여 줘. | Chat / Task | `2+` + `--checkpoint-dir` |
+| 안전한 롤백 | `status`(`kind: "checkpoints"`)로 방금 수정한 이력을 보고 `restore` 미리보기를 보여 줘. | Chat / Task | `2+` + `--checkpoint-dir` |
 | UI 수정 + Visual QA 루프 | 헤더 반응형 깨짐을 고치고 `visual_qa`(`run`)로 Google Drive 캡처를 올려서 데스크톱·모바일 결과를 확인해 줘. | **Task** | Visual QA 설정 |
 
 ### 실전 사용 예시
@@ -221,11 +223,11 @@ npm start -- serve --workspace "/절대/경로/프로젝트" --tailscale --write
 
 ### 결과 확인
 
-`visual_qa`(`action: "run"`)를 `preset` 없이 호출해 승인된 프리셋을 조회한 다음, 프리셋을 지정해 실행합니다. 기본 대기는 최대 25초입니다. 이후에도 실행 중이면 반환된 작업 ID로 `workspace_job`(`action: "get"`)을 호출합니다. 완료 응답에는 클릭 가능한 Drive 폴더·개별 캡처 링크와 `Drive path`가 표시됩니다.
+`status`(`kind: "visual_qa_presets"`)로 승인된 프리셋을 조회한 다음, `visual_qa`(`action: "run"`)에 프리셋을 지정해 실행합니다. 기본 대기는 최대 25초입니다. 이후에도 실행 중이면 반환된 작업 ID로 `status`(`kind: "job"`)를 호출합니다. 완료 응답에는 클릭 가능한 Drive 폴더·개별 캡처 링크와 `Drive path`가 표시됩니다.
 
 - `00-overview-<project>.webp`에서 모든 샷의 해상도, 변경 여부, 런타임 이슈를 한눈에 확인합니다.
 - 변경 샷에 `diff-<shot>.webp` 링크가 있으면 열어 이전·현재 화면과 변경 픽셀을 비교합니다. `sharp`가 설치되어 있어야 요약과 비교 이미지를 생성할 수 있습니다.
-- `runtimeAudit`의 콘솔 오류, 페이지 오류, 가로 오버플로를 확인합니다. Gemini에 픽셀 검수를 요청할 때는 Drive 파일 첨부 기능으로 요약이나 필요한 이미지를 추가하세요. 최근 게시 결과만 보려면 `visual_qa`(`action: "latest"`)를 호출합니다.
+- `runtimeAudit`의 콘솔 오류, 페이지 오류, 가로 오버플로를 확인합니다. Gemini에 픽셀 검수를 요청할 때는 Drive 파일 첨부 기능으로 요약이나 필요한 이미지를 추가하세요. 최근 게시 결과만 보려면 `status`(`kind: "visual_qa_latest"`)를 호출합니다.
 
 ---
 
@@ -265,7 +267,7 @@ npm start -- enroll --origin https://worker.example.com --redirect-uri "PASTE_GE
 | CLI 플래그 | 설명 |
 | --- | --- |
 | `--workspace PATH` *(반복 가능)* | 하나의 세션에 여러 로컬 프로젝트를 동시에 등록 |
-| `--checkpoint-dir PATH` | 보호된 파일 수정 이력 저장 및 `checkpoint`(`list`/`restore`) 활성화 |
+| `--checkpoint-dir PATH` | 보호된 파일 수정 이력 저장 및 `status`(`checkpoints`), `checkpoint`(`restore`) 활성화 |
 | `--skills-dir PATH` | 글로벌 공용 스킬 폴더 연결(예: `~/.agents/skills`). 자동 인식 없이 명시적 `load_skill` 호출 시에만 로드되며 핫 리로드·퍼지 매칭·`bash` `$FW_SKILLS_DIR` 주입을 지원 *(OAuth 재등록 불필요)* |
 | `--skills-config PATH` | 워크스페이스별 커스텀 스킬 카탈로그 게시 (기본 번들: `skills/visual-qa/`, `skills/gemini-frontend-design/`) |
 | `--diagnostics-log PATH` | 비밀정보가 제거된 JSONL 진단 로그 기록 (백엔드 Bearer 인증 `/healthz` 엔드포인트와 연동) |

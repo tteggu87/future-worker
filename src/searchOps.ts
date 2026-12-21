@@ -151,7 +151,7 @@ function limitExcerpts(matches: SearchResult["matches"], budget: number): boolea
   return false;
 }
 
-function readHint(matches: SearchResult["matches"]) {
+export function readHint(matches: SearchResult["matches"]) {
   return matches.length ? "\nFor surrounding lines use read with the matching path and around_line set to the line number." : "";
 }
 
@@ -481,6 +481,7 @@ export async function searchWorkspace(config: WorkspaceConfig, guard: PathGuard,
       : "Repository analysis is disabled by configuration."];
     lexical.analysis = {
       schemaVersion: 1,
+      status: analysisEnabled ? "lexical_fallback" : "disabled",
       query,
       intent: rawOptions.intent && rawOptions.intent !== "auto" ? rawOptions.intent : "text",
       groups: { definitions: [], references: [], tests: [], configuration: [], documentation: [], other: [] },
@@ -504,6 +505,7 @@ export async function searchWorkspace(config: WorkspaceConfig, guard: PathGuard,
   } catch (error) {
     lexical.analysis = {
       schemaVersion: 1,
+      status: "error",
       query,
       intent: rawOptions.intent && rawOptions.intent !== "auto" ? rawOptions.intent : "text",
       groups: { definitions: [], references: [], tests: [], configuration: [], documentation: [], other: [] },

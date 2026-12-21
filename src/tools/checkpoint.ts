@@ -3,9 +3,28 @@ import type { WorkspaceConfig } from "../config.js";
 import { invalidateWorkspaceAnalysis } from "../analysis/index.js";
 import { CHECKPOINT_ID, checkpointMetadataNotice, MAX_CHECKPOINT_PATHS, type CheckpointStore } from "../extensions/checkpoint.js";
 import { WorkspaceError, type WorkspaceManager } from "../guard.js";
-import { LOCAL_WRITE_ANNOTATIONS, READ_ONLY_ANNOTATIONS, textResult, type RegisterTool } from "./contracts.js";
+import { LOCAL_WRITE_ANNOTATIONS, textResult, type RegisterTool } from "./contracts.js";
 
 export type CheckpointJournal = Pick<CheckpointStore, "appliesTo" | "overlaps" | "list" | "restore" | "record">;
+
+function checkpointWorkspaceFor(
+  config: WorkspaceConfig, workspaces: WorkspaceManager, store: CheckpointJournal, workspaceId?: string
+) {
+  const workspace = workspaces.getWorkspace(workspaceId);
+  if (config.geminiProfile && (!config.geminiWritableRoots?.includes(workspace.root) || !store.appliesTo(workspace))) {
+    throw new WorkspaceError("Checkpoints are unavailable for this workspace.");
+  }
+  return workspace;
+}
+
+export async function listCheckpointsResult(
+  config: WorkspaceConfig, workspaces: WorkspaceManager, store: CheckpointJournal, workspaceId?: string, limit?: number
+) {
+  const workspace = checkpointWorkspaceFor(config, workspaces, store, workspaceId);
+  const checkpoints = await store.list(workspace, limit, { restrictPaths: config.geminiProfile });
+  return textResult(checkpoints.map((item) => `${item.checkpoint_id} · ${item.tool} · ${item.state} · ${item.paths.join(", ")}`).join("\n") ||
+    "No checkpoints recorded.", { workspace_id: workspace.id, checkpoints });
+}
 
 export function registerCheckpointTools(
   register: RegisterTool, config: WorkspaceConfig, workspaces: WorkspaceManager, store: CheckpointJournal
@@ -13,34 +32,9 @@ export function registerCheckpointTools(
   const gemini = config.geminiProfile;
   const workspace_id = gemini && workspaces.requiresWorkspaceId() ? z.string().min(1) : z.string().optional();
 
-  function workspaceFor(id?: string) {
-    const workspace = workspaces.getWorkspace(id);
-    if (gemini && (!config.geminiWritableRoots?.includes(workspace.root) || !store.appliesTo(workspace))) {
-      throw new WorkspaceError("Checkpoints are unavailable for this workspace.");
-    }
-    return workspace;
-  }
-
-  async function listCheckpointsResult(workspaceId?: string, limit?: number) {
-    const workspace = workspaceFor(workspaceId);
-    const checkpoints = await store.list(workspace, limit, { restrictPaths: gemini });
-    return textResult(checkpoints.map((item) => `${item.checkpoint_id} · ${item.tool} · ${item.state} · ${item.paths.join(", ")}`).join("\n") ||
-      "No checkpoints recorded.", { workspace_id: workspace.id, checkpoints });
-  }
-
-  register("checkpoint_list", {
-    title: "List File Checkpoints",
-    description: "List recent protected file changes for a workspace without modifying files.",
-    inputSchema: {
-      workspace_id,
-      limit: z.number().int().min(1).max(30).optional().describe("Maximum checkpoints to return.")
-    },
-    annotations: READ_ONLY_ANNOTATIONS
-  }, async (args) => listCheckpointsResult(args.workspace_id, args.limit));
-
   register("checkpoint", {
     title: "Manage File Checkpoints",
-    description: "List recent protected file changes (action='list'; prefer checkpoint_list for read-only lookup) or preview/apply a checkpoint restore (action='restore'; dry_run defaults to true, applying requires operator approval, dry_run=false, and preview_fingerprint).",
+    description: "List recent protected file changes (action='list'; prefer status with kind='checkpoints' for read-only lookup) or preview/apply a checkpoint restore (action='restore'; dry_run defaults to true, applying requires operator approval, dry_run=false, and preview_fingerprint).",
     inputSchema: {
       workspace_id,
       action: z.enum(["list", "restore"]).describe("Choose 'list' to inspect recent checkpoints or 'restore' to preview/apply a rollback."),
@@ -58,9 +52,9 @@ export function registerCheckpointTools(
       if ([args.checkpoint_id, args.paths, args.dry_run, args.preview_fingerprint].some(value => value !== undefined)) {
         throw new WorkspaceError("Restore options (checkpoint_id, paths, dry_run, preview_fingerprint) are only valid with action='restore'.");
       }
-      return listCheckpointsResult(args.workspace_id, args.limit);
+      return listCheckpointsResult(config, workspaces, store, args.workspace_id, args.limit);
     }
-    const workspace = workspaceFor(args.workspace_id);
+    const workspace = checkpointWorkspaceFor(config, workspaces, store, args.workspace_id);
     if (args.limit !== undefined) {
       throw new WorkspaceError("limit is only valid with action='list'.");
     }

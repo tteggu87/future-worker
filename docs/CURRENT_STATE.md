@@ -19,7 +19,7 @@ superseded_by: N/A
 - `bin/`: CLI parsing, instance settings (`bin/instance.mjs`), interactive setup (`bin/setup.mjs`), Tailscale ingress (`bin/tailscale.mjs`), and visual QA init (`bin/visualQaInit.mjs`).
 - `gateway/`: OAuth 2.0 / PKCE authorization and SQLite token/client state (`gateway/gemini.mjs`, `gateway/state.mjs`, `gateway/windows-state.mjs`).
 - `src/`: TypeScript core compiled to `dist/` via `npm run build` (`tsc -p tsconfig.json`):
-  - `src/tools/`: MCP tool handlers (`workspace`, `files`, `batchRead`, `readViews`, `bash`, `git`, `gitImpact`, `checkpoint`, `visualQa`, `geminiJobs`, `codexTasks`, `debate`).
+  - `src/tools/`: MCP tool handlers (`workspace`, `files`, `batchRead`, `readViews`, `bash`, `git`, `gitImpact`, `status`, `checkpoint`, `visualQa`, `geminiJobs`, `codexTasks`, `debate`).
   - `src/extensions/`: stateful extensions including published skills catalog (`skillsCatalog.ts`), protected mutation checkpoints (`checkpoint.ts`), async job queue (`geminiJobQueue.ts`, `geminiJobs.ts`), and git publication (`gitPublication.ts`).
   - `src/analysis/`: repository structure, symbol extraction, dependency graph, and impact analysis.
   - `src/visualQa/`: screenshot capture adapters, WebP overview/diff generation, and Google Drive publisher.
@@ -30,7 +30,7 @@ superseded_by: N/A
 - TypeScript ESM project (`"type": "module"`, Node `>=24.0.0`, `future-worker@0.3.0`, MIT license).
 - Workspace isolation and path redaction are enforced by `src/guard.ts` (`PathGuard`) and `src/pathLabels.ts`.
 - Published skills are loaded via `--skills-dir` and/or `--skills-config` in `src/extensions/skillsCatalog.ts` with hot-reload signature caching, secret scanning (`src/redact.ts`), and path segment validation (`SAFE_SEGMENT` permits leading `_` such as `_meta`).
-- Protected file mutations record rollback checkpoints when `--checkpoint-dir` is enabled.
+- Protected file mutations record rollback checkpoints when `--checkpoint-dir` is enabled. The read-only `status` tool exposes the kinds supported by the enabled checkpoint, Visual QA, VM job, and Codex task backends. Existing read actions remain available for compatibility.
 
 ## Transitional Facts
 

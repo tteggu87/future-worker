@@ -13,7 +13,7 @@ superseded_by: N/A
 | --- | --- | --- | --- |
 | Primary CLI | `package.json` (`start`) -> `bin/future-worker.mjs` | `bin/` | Supports `setup`, `serve`, and visual QA initialization. |
 | HTTP + MCP Server | `src/http.ts` (`dist/http.js`) | `src/` | Express 5 server mounting OAuth gateway and MCP transport. |
-| MCP Tool Wiring | `src/mcp.ts` (`dist/mcp.js`) | `src/` | Registers workspace, file, git, bash, checkpoint, skills, and visual QA tools. |
+| MCP Tool Wiring | `src/mcp.ts` (`dist/mcp.js`) | `src/` | Registers workspace, file, git, bash, status, checkpoint, skills, and visual QA tools. |
 | OAuth Gateway | `gateway/gemini.mjs` | `gateway/` | Handles OAuth flows and token/client validation with `gateway/state.mjs`. |
 | Test Suite | `package.json` (`test`) -> `npm run build && node --test` | `test/`, `gateway/` | Compiles TypeScript and runs all `.test.mjs` suites. |
 

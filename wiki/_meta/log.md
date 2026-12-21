@@ -12,6 +12,13 @@ This page preserves working context; it is not canonical runtime truth.
 
 ## Entries
 
+### 2026-12-21 - MCP status and analysis refactor
+
+- Updated: [current state](../../docs/CURRENT_STATE.md), [module map](../../docs/repo-map/MODULES.md), [symbol graph](../../docs/repo-map/SYMBOL_GRAPH.md), and [impact summary](../../docs/IMPACT_SUMMARY.md).
+- Summary: Implemented the read-only status hub, shared legacy readers, centralized manifest classification, diverse important-file ranking, and structured search status and presentation.
+- Evidence: TypeScript build and new regression tests passed. The full `npm test` run passed 35 of 61 tests. The other 26 failed when the execution sandbox denied localhost listeners. All 11 developer tool tests also passed in an in-memory MCP diagnostic run.
+- Next check: rerun `npm test` with localhost listeners permitted to complete the [active plan](../../docs/plans/sleek-mcp-architecture.ko.md).
+
 ### 2026-12-21 - Initial Bootstrap
 
 - Updated: [repository rules](../../AGENTS.md), [current docs](../../docs/README.md), and [repo memory](index.md)

@@ -16,7 +16,7 @@ one current next action; completed, superseded, or deferred plans do not.
 
 ## Active Plans
 
-- Add descriptive links to active plans here.
+- [Future Worker 최종 아키텍처 리팩터링 상세 구현 계획](sleek-mcp-architecture.ko.md) — 단일 읽기 전용 `status` 허브, 분류기 일원화 및 다양성 상한, 명시적 구조화 검색 상태 및 단일 뷰 렌더링.
 
 ## Completed Or Superseded Plans
 

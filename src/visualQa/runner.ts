@@ -95,17 +95,22 @@ function runtimeAudit(assets: VisualAsset[]): VisualResult["runtimeAudit"] {
   };
 }
 
-async function gitCommit(config: WorkspaceConfig, root: string, directory: string, signal: AbortSignal): Promise<string | null> {
+async function gitCommit(config: WorkspaceConfig, root: string, jobDir: string, signal: AbortSignal): Promise<string | null> {
+  let scratch: string | undefined;
   try {
     const git = await resolveVisualExecutable(config.gitExecutable ?? "git", root);
+    // Git launchers can create caches in HOME or TMPDIR. Keep these out of the capture staging directory.
+    scratch = await fsp.mkdtemp(path.join(jobDir, "git-"));
     const { stdout } = await execute(git, ["-C", root, "rev-parse", "--verify", "HEAD"], {
       shell: false, signal, cwd: root, timeout: 2_000, maxBuffer: 4096,
-      env: { ...visualProcessEnvironment(root, directory), GIT_CEILING_DIRECTORIES: path.dirname(root), GIT_OPTIONAL_LOCKS: "0" }
+      env: { ...visualProcessEnvironment(root, scratch), GIT_CEILING_DIRECTORIES: path.dirname(root), GIT_OPTIONAL_LOCKS: "0" }
     });
     return /^[a-f0-9]{40}$/.test(stdout.trim()) ? stdout.trim() : null;
   } catch {
     signal.throwIfAborted();
     return null;
+  } finally {
+    if (scratch) await fsp.rm(scratch, { recursive: true, force: true });
   }
 }
 
@@ -337,7 +342,7 @@ export class VisualQa {
       const directory = await fsp.mkdtemp(path.join(jobDir, "captures-"));
       setStage("building");
       const buildSkipped = await this.build(request, workspace, cwd, jobDir, workspaceKey, signal);
-      const commit = await gitCommit(this.config, workspace.root, directory, signal);
+      const commit = await gitCommit(this.config, workspace.root, jobDir, signal);
       setStage("capturing");
       const { metadata } = preset.adapter === "command"
         ? await captureCommand({ preset, cwd, directory, shots, signal, processStateDir: jobDir })
