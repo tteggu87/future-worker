@@ -12,6 +12,13 @@ This page preserves working context; it is not canonical runtime truth.
 
 ## Entries
 
+### 2026-12-29 - Guarded lstat precondition check for apply_patch file creation
+
+- Updated: [impact summary](../../docs/IMPACT_SUMMARY.md) and `src/extensions/geminiPatch.ts`.
+- Summary: Updated `applyGeminiEdits` so `isCreate` (`expected_sha256: null`) checks existing path occupancy via `fsp.lstat` before reading file contents, immediately rejecting pre-existing files, directories, symlinks, or binary/oversized files without unnecessary reads.
+- Evidence: Host `npm test` passed **64/64** tests (macOS arm64, Node.js v24.14.1) and `repo_docs.py gate --gear full --finalize` passed with 0 errors and 0 warnings.
+- Next check: Continue [roadmap](../../docs/ROADMAP.md) priorities.
+
 ### 2026-12-29 - Core 1 & Core 2 turn-budget optimization (unified apply_patch, Full Bash batch, 45s debate wait, compound open_workspace & search)
 
 - Updated: [current state](../../docs/CURRENT_STATE.md), [module map](../../docs/repo-map/MODULES.md), [symbol graph](../../docs/repo-map/SYMBOL_GRAPH.md), [impact summary](../../docs/IMPACT_SUMMARY.md), [README](../../README.md), and [English README](../../README.en.md).

@@ -450,9 +450,12 @@ export async function applyGeminiEdits(
         const isCreate = expectedSha === null;
         const filename = await guardedPath(guard, workspace, relative, isCreate);
         if (filename !== absolute[index]) throw new WorkspaceError("A patch target changed before acquiring its lock.");
-        const before = await readImage(filename, Math.min(beforeRemaining, isCreate ? config.maxWriteBytes : fileLimit), relative);
         if (isCreate) {
-          if (before) {
+          const existing = await fsp.lstat(filename).then(() => true, (error: unknown) => {
+            if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return false;
+            throw error;
+          });
+          if (existing) {
             throw new WorkspaceError(`Patch precondition failed for ${relative}. File already exists.`);
           }
           const nextText = content!;
@@ -465,6 +468,7 @@ export async function applyGeminiEdits(
           if (nextText.length > 0) appendPreview("", nextText, relative);
           continue;
         }
+        const before = await readImage(filename, Math.min(beforeRemaining, fileLimit), relative);
         if (!before || createHash("sha256").update(before.data).digest("hex") !== expectedSha) {
           throw new WorkspaceError(`Patch precondition failed for ${relative}. Read the existing file again.`);
         }
