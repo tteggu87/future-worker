@@ -1,7 +1,7 @@
 ---
-status: Active
+status: Completed
 source_of_truth: No
-last_updated: 2026-12-21
+last_updated: 2026-12-28
 superseded_by: N/A
 ---
 
@@ -117,3 +117,9 @@ superseded_by: N/A
 3. `test/optin-extensions.test.mjs`:
    - 등록 도구 목록에 `status` 포함 및 제거된 임시 컴패니언(`get_latest_visual_qa`, `checkpoint_list`) 부재 확인.
 4. 전체 검증: `npm test` (빌드 + 전체 테스트 스위트 100% 통과).
+
+---
+
+## 6. 완료 기록
+
+- 커밋 `041a261`의 리팩터링 구현에 대해 호스트 환경(macOS arm64, Node.js v24)에서 `npm test` 61/61 전량 통과를 확인했고, 2026-12-28 후속 보안·모듈화 작업까지 포함해 63/63 통과를 확인했습니다. 상세 검증 이력은 [Impact Summary](../IMPACT_SUMMARY.md)를 참조하세요.

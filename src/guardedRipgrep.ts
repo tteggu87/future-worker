@@ -7,6 +7,7 @@ import { WorkspaceError } from "./guard.js";
 
 const MAX_ACTIVE_SEARCHES = 4;
 const SEARCH_TIMEOUT_MS = 5_000;
+const MAX_SYMLINK_HOPS = 40;
 let activeSearches = 0;
 
 export type GuardedRipgrep = {
@@ -22,41 +23,214 @@ function insideRoots(filename: string, roots: readonly string[]): boolean {
   });
 }
 
+async function canonicalWorkspaceRoots(roots: readonly string[]): Promise<string[]> {
+  const resolved = new Set<string>();
+  for (const root of roots) {
+    resolved.add(path.resolve(root));
+    try {
+      resolved.add(await fsp.realpath(root));
+    } catch {
+      // Retain the normalized path if canonicalization fails.
+    }
+  }
+  return [...resolved];
+}
+
+function nonEmptyEnv(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+const MACOS_ADMIN_GID = 80;
+
+export interface PosixTrustContext {
+  platform?: NodeJS.Platform;
+  uid?: number;
+}
+
 function writableByOthers(info: { uid: number; mode: number }): boolean {
   if (process.platform === "win32") return false;
   return Boolean(info.mode & 0o022) && !(info.uid === 0 && (info.mode & 0o1000));
 }
 
-async function operatorRipgrep(roots: readonly string[]): Promise<string> {
-  const configured = process.env.FUTURE_WORKER_RIPGREP ?? process.env.CODEXPRO_GEMINI_RIPGREP;
-  const binName = process.platform === "win32" ? "rg.exe" : "rg";
-  const candidates = configured === undefined
-    ? (process.env.PATH ?? "").split(path.delimiter).filter(dir => path.isAbsolute(dir)).map(dir => path.join(dir, binName))
-    : [configured];
-  for (const candidate of candidates) {
-    if (!path.isAbsolute(candidate) || insideRoots(candidate, roots)) continue;
-    try {
-      const executable = await fsp.realpath(candidate);
-      const parent = await fsp.realpath(path.dirname(candidate));
-      if (insideRoots(executable, roots) || insideRoots(parent, roots)) continue;
-      const info = await fsp.stat(executable);
-      if (!info.isFile()) continue;
-      if (process.platform !== "win32") {
-        if ((info.uid !== 0 && info.uid !== process.getuid?.()) || (info.mode & 0o022)) continue;
-        const directories = new Set([parent, path.dirname(executable)]);
-        for (const directory of directories) {
-          if (path.dirname(directory) !== directory) directories.add(path.dirname(directory));
-        }
-        for (const directory of directories) {
-          const stat = await fsp.stat(directory);
-          if (writableByOthers(stat)) throw new Error("untrusted executable directory");
-        }
+function isTrustedMacAdminGroupWrite(
+  info: { uid: number; gid: number; mode: number },
+  context: PosixTrustContext = {}
+): boolean {
+  const platform = context.platform ?? process.platform;
+  if (platform !== "darwin") return false;
+  if ((info.mode & 0o002) !== 0) return false;
+  const currentUid = context.uid ?? process.getuid?.();
+  const trustedOwner = info.uid === 0 || (currentUid !== undefined && info.uid === currentUid);
+  const trustedGroup = info.gid === 0 || info.gid === MACOS_ADMIN_GID;
+  return trustedOwner && trustedGroup;
+}
+
+export function isTrustedRipgrepExecutable(
+  info: { uid: number; gid: number; mode: number },
+  context: PosixTrustContext = {}
+): boolean {
+  const platform = context.platform ?? process.platform;
+  if (platform === "win32") return true;
+  const currentUid = context.uid ?? process.getuid?.();
+  if (info.uid !== 0 && (currentUid === undefined || info.uid !== currentUid)) return false;
+  return (info.mode & 0o022) === 0;
+}
+
+export function isTrustedRipgrepDirectory(
+  info: { uid: number; gid: number; mode: number },
+  context: PosixTrustContext = {}
+): boolean {
+  const platform = context.platform ?? process.platform;
+  if (platform === "win32") return true;
+  if ((info.mode & 0o022) === 0) return true;
+  if (info.uid === 0 && (info.mode & 0o1000) !== 0) return true;
+  return isTrustedMacAdminGroupWrite(info, context);
+}
+
+type CandidateResolution =
+  | { ok: true; executable: string }
+  | { ok: false; reason: "missing" | "workspace" | "untrusted" };
+
+async function resolveTrustedRipgrepCandidate(
+  candidate: string,
+  roots: readonly string[]
+): Promise<CandidateResolution> {
+  const normalized = path.resolve(candidate);
+  if (insideRoots(normalized, roots)) {
+    return { ok: false, reason: "workspace" };
+  }
+
+  // Ensure an executable regular file exists before attributing trust failures.
+  try {
+    const targetStat = await fsp.stat(normalized);
+    if (!targetStat.isFile()) return { ok: false, reason: "missing" };
+    await fsp.access(normalized, constants.X_OK);
+  } catch {
+    return { ok: false, reason: "missing" };
+  }
+
+  const checkedDirs = new Set<string>();
+  const checkDirectory = async (dir: string, stat?: { uid: number; gid: number; mode: number }): Promise<"ok" | "workspace" | "untrusted"> => {
+    if (insideRoots(dir, roots)) return "workspace";
+    if (process.platform === "win32" || checkedDirs.has(dir)) return "ok";
+    const info = stat ?? await fsp.lstat(dir);
+    if (!isTrustedRipgrepDirectory(info)) return "untrusted";
+    checkedDirs.add(dir);
+    return "ok";
+  };
+
+  let resolved = path.parse(normalized).root;
+  let segments = normalized.slice(resolved.length).split(path.sep).filter(Boolean);
+  let hops = 0;
+
+  const rootCheck = await checkDirectory(resolved);
+  if (rootCheck !== "ok") return { ok: false, reason: rootCheck };
+
+  try {
+    while (segments.length > 0) {
+      const segment = segments.shift()!;
+      if (segment === ".") continue;
+      if (segment === "..") {
+        resolved = path.dirname(resolved);
+        continue;
       }
-      await fsp.access(executable, constants.X_OK);
-      return executable;
-    } catch {
-      // Try the next operator PATH entry.
+      const next = path.join(resolved, segment);
+      if (insideRoots(next, roots)) return { ok: false, reason: "workspace" };
+      const linfo = await fsp.lstat(next);
+      if (linfo.isSymbolicLink()) {
+        hops += 1;
+        if (hops > MAX_SYMLINK_HOPS) return { ok: false, reason: "missing" };
+        const linkTarget = await fsp.readlink(next);
+        const expanded = path.isAbsolute(linkTarget)
+          ? path.resolve(linkTarget)
+          : path.resolve(resolved, linkTarget);
+        if (insideRoots(expanded, roots)) return { ok: false, reason: "workspace" };
+        const expandedRoot = path.parse(expanded).root;
+        const expandedRootCheck = await checkDirectory(expandedRoot);
+        if (expandedRootCheck !== "ok") return { ok: false, reason: expandedRootCheck };
+        resolved = expandedRoot;
+        segments = [...expanded.slice(expandedRoot.length).split(path.sep).filter(Boolean), ...segments];
+        continue;
+      }
+      if (segments.length > 0) {
+        if (!linfo.isDirectory()) return { ok: false, reason: "missing" };
+        const dirCheck = await checkDirectory(next, linfo);
+        if (dirCheck !== "ok") return { ok: false, reason: dirCheck };
+        resolved = next;
+        continue;
+      }
+      if (!linfo.isFile()) return { ok: false, reason: "missing" };
+      await fsp.access(next, constants.X_OK);
+      if (process.platform !== "win32" && !isTrustedRipgrepExecutable(linfo)) {
+        return { ok: false, reason: "untrusted" };
+      }
+      resolved = next;
     }
+
+    const finalExecutable = await fsp.realpath(normalized);
+    const finalParent = await fsp.realpath(path.dirname(normalized));
+    if (insideRoots(finalExecutable, roots) || insideRoots(finalParent, roots)) {
+      return { ok: false, reason: "workspace" };
+    }
+    if (finalExecutable !== resolved) {
+      return { ok: false, reason: "untrusted" };
+    }
+    return { ok: true, executable: finalExecutable };
+  } catch {
+    return { ok: false, reason: "missing" };
+  }
+}
+
+async function operatorRipgrep(roots: readonly string[]): Promise<string> {
+  const configured = nonEmptyEnv(process.env.FUTURE_WORKER_RIPGREP) ?? nonEmptyEnv(process.env.CODEXPRO_GEMINI_RIPGREP);
+  const binName = process.platform === "win32" ? "rg.exe" : "rg";
+  const canonicalRoots = await canonicalWorkspaceRoots(roots);
+
+  if (configured !== undefined) {
+    if (!path.isAbsolute(configured)) {
+      throw new WorkspaceError(
+        "FUTURE_WORKER_RIPGREP must be an absolute path to a trusted ripgrep (rg) executable, or unset it to search PATH."
+      );
+    }
+    const result = await resolveTrustedRipgrepCandidate(configured, canonicalRoots);
+    if (result.ok) return result.executable;
+    if (result.reason === "workspace") {
+      throw new WorkspaceError(
+        "Configured ripgrep (rg) path must be outside registered workspaces. Set FUTURE_WORKER_RIPGREP to a trusted binary or use regex=false for literal search."
+      );
+    }
+    if (result.reason === "untrusted") {
+      throw new WorkspaceError(
+        "Found ripgrep (rg), but rejected it because the executable or a parent directory has untrusted ownership or write permissions. Fix permissions, set FUTURE_WORKER_RIPGREP to a trusted binary, or use regex=false for literal search."
+      );
+    }
+    throw new WorkspaceError("Regex search requires ripgrep (rg) on PATH or FUTURE_WORKER_RIPGREP. Use regex=false for literal search.");
+  }
+
+  const candidates = (process.env.PATH ?? "")
+    .split(path.delimiter)
+    .filter(dir => path.isAbsolute(dir))
+    .map(dir => path.join(dir, binName));
+
+  let rejectedUntrusted = false;
+  let rejectedWorkspace = false;
+  for (const candidate of candidates) {
+    const result = await resolveTrustedRipgrepCandidate(candidate, canonicalRoots);
+    if (result.ok) return result.executable;
+    if (result.reason === "untrusted") rejectedUntrusted = true;
+    else if (result.reason === "workspace") rejectedWorkspace = true;
+  }
+  if (rejectedUntrusted) {
+    throw new WorkspaceError(
+      "Found ripgrep (rg), but rejected it because the executable or a parent directory has untrusted ownership or write permissions. Fix permissions, set FUTURE_WORKER_RIPGREP to a trusted binary, or use regex=false for literal search."
+    );
+  }
+  if (rejectedWorkspace) {
+    throw new WorkspaceError(
+      "Found ripgrep (rg), but rejected it because it resolves inside a registered workspace. Install a trusted ripgrep outside workspaces or use regex=false for literal search."
+    );
   }
   throw new WorkspaceError("Regex search requires ripgrep (rg) on PATH or FUTURE_WORKER_RIPGREP. Use regex=false for literal search.");
 }
@@ -70,7 +244,8 @@ export async function withGuardedRipgrep<T>(roots: readonly string[], query: str
   try {
     const executable = await operatorRipgrep(roots);
     const parent = await fsp.realpath(os.tmpdir());
-    if (insideRoots(parent, roots) || writableByOthers(await fsp.stat(parent))) {
+    const canonicalRoots = await canonicalWorkspaceRoots(roots);
+    if (insideRoots(parent, canonicalRoots) || writableByOthers(await fsp.stat(parent))) {
       throw new WorkspaceError("Regex search requires a private temporary directory outside registered workspaces.");
     }
     const directory = await fsp.mkdtemp(path.join(parent, "future-worker-rg-"));

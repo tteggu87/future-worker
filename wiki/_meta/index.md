@@ -17,27 +17,35 @@ It does not replace `AGENTS.md`, current docs, intelligence manifests, or live c
 - [Current repository state](../../docs/CURRENT_STATE.md)
 - [Current architecture](../../docs/ARCHITECTURE.md)
 - [Layer boundaries](../../docs/LAYERS.md)
+- [Roadmap](../../docs/ROADMAP.md)
+- [Impact summary](../../docs/IMPACT_SUMMARY.md)
 - [Recent repo-memory activity](log.md)
 
 ## Code Reading Routes
 
 - [Repository map](../../docs/repo-map/README.md)
-- When `intelligence/` exists, add its most relevant manifest or registry file
-  here as a descriptive relative Markdown link. Do not link an optional
-  directory before it exists.
+- [Entrypoints](../../docs/repo-map/ENTRYPOINTS.md)
+- [Modules](../../docs/repo-map/MODULES.md)
+- [Symbol graph](../../docs/repo-map/SYMBOL_GRAPH.md)
+- [Data flow](../../docs/repo-map/DATA_FLOW.md)
+- [Glossary](../../intelligence/glossary.yaml)
+- [Entity manifest](../../intelligence/manifests/entities.yaml)
 
 ## High-Signal Analyses
 
-- Add durable analysis pages from `wiki/analyses/` here.
+- [Skills integration guide](../../docs/SKILLS_INTEGRATION.md)
+- [Security model](../../SECURITY.md)
 
 ## Source Notes
 
-- Add source pages from `wiki/sources/` here when they affect repository truth or future decisions.
+- No standalone external source notes recorded under `wiki/sources/` yet.
 
 ## Concepts And Projects
 
-- Add stable concept or project pages only when they are likely to be reused.
+- [Completed MCP architecture refactor plan](../../docs/plans/sleek-mcp-architecture.ko.md)
+- [Visual QA example workspace](../../examples/visual-qa/README.md)
 
 ## Open Questions
 
-- Record unresolved cross-session questions here, with links to the canonical surfaces needed to answer them.
+- Should `bashRuntimeStatus` in `src/bashEnv.ts` mirror expanded Windows native-only Bash selection or remain a general-resolver probe? (See [Roadmap](../../docs/ROADMAP.md) and [Current state](../../docs/CURRENT_STATE.md).)
+- When should always-true `geminiProfile` branches and `CODEXPRO_*` legacy env aliases be retired or consolidated? (See [Layers](../../docs/LAYERS.md) and [Roadmap](../../docs/ROADMAP.md).)

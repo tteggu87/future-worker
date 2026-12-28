@@ -12,6 +12,13 @@ This page preserves working context; it is not canonical runtime truth.
 
 ## Entries
 
+### 2026-12-28 - Guarded ripgrep hardening, Bash module split, and repo-docs alignment
+
+- Updated: [current state](../../docs/CURRENT_STATE.md), [layers](../../docs/LAYERS.md), [roadmap](../../docs/ROADMAP.md), [module map](../../docs/repo-map/MODULES.md), [symbol graph](../../docs/repo-map/SYMBOL_GRAPH.md), [completed MCP plan](../../docs/plans/sleek-mcp-architecture.ko.md), [plans index](../../docs/plans/README.md), [impact summary](../../docs/IMPACT_SUMMARY.md), and [memory index](index.md).
+- Summary: Fixed macOS Homebrew `0775` admin-group directory rejection in `src/guardedRipgrep.ts` while keeping executable file checks strict (`0o022 === 0`), added component-by-component directory and symlink-chain validation plus non-empty override precedence, split `src/bashOps.ts` into a one-way DAG (`bashPolicy.ts` <- `bashEnv.ts` <- `bashOps.ts`) with full re-exports, and filled empty Repo Docs/Wiki scaffolds.
+- Evidence: Host `npm test` (`npm run build && node --test`) passed **63/63** tests on macOS arm64 (Node.js v24), including live MCP regex search and symlink-chain regressions in `test/guarded-ripgrep.test.mjs`.
+- Next check: Prioritize failure-recovery unit tests for large extensions and track `geminiProfile` / `CODEXPRO_*` cleanup in [roadmap](../../docs/ROADMAP.md).
+
 ### 2026-12-21 - MCP status and analysis refactor
 
 - Updated: [current state](../../docs/CURRENT_STATE.md), [module map](../../docs/repo-map/MODULES.md), [symbol graph](../../docs/repo-map/SYMBOL_GRAPH.md), and [impact summary](../../docs/IMPACT_SUMMARY.md).

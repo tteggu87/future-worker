@@ -1,7 +1,7 @@
 ---
 status: Active
 source_of_truth: No
-last_updated: 2026-12-21
+last_updated: 2026-12-28
 superseded_by: N/A
 ---
 
@@ -16,14 +16,18 @@ Use codegraph, LSP, AST-aware search, or targeted `rg` results as evidence.
 | --- | --- | --- | --- | --- |
 | `src/tools/status.ts:registerStatusTool` | Registers read-only status kinds for active backends. | `createFutureWorkerServer` | `listCheckpointsResult`, `latestVisualQaResult`, `listVisualQaPresetsResult`, `createWorkspaceJobReaders` | high |
 | `src/tools/geminiJobs.ts:createWorkspaceJobReaders` | Shared job list and lookup with workspace permission and wait limits. | `registerStatusTool`, `registerWorkspaceJobTool` | Visual QA, VM job, and Codex task backends | high |
+| `src/guardedRipgrep.ts:withGuardedRipgrep` | Resolves a trusted operator `rg` binary with component/symlink-chain checks and provisions a private snapshot directory. | `src/searchOps.ts:searchWorkspace` | `operatorRipgrep`, `resolveTrustedRipgrepCandidate`, `isTrustedRipgrepDirectory`, `isTrustedRipgrepExecutable` | high |
+| `src/bashPolicy.ts:assertSafeCommand` | Enforces `off`/`safe`/`full` Bash command policy, blocked patterns, and package-script allowlist. | `src/bashOps.ts:validateBashBatch`, `src/bashOps.ts:runBash` | `isMacSharedWorkspaceBash`, `startsWithAllowedPrefix` | high |
+| `src/bashEnv.ts:resolveBashInvocation` | Resolves general Bash runtime and executable across POSIX and Windows (`bashRuntimeStatus` probes this resolver). | `src/bashOps.ts:runBash`, `src/gitOps.ts`, `src/bashEnv.ts:bashRuntimeStatus` | `windowsGitBashCandidates`, `commandPathCandidates`, `isWslLauncher` | high |
+| `src/bashOps.ts:runBash` | Executes bounded workspace Bash commands/batches, enforces timeouts/output budgets, and re-exports policy/env helpers. | `src/tools/bash.ts` | `assertSafeCommand`, `assertBashSession`, `resolveBashInvocation`, `resolveExpandedWindowsBash`, `makeRestrictedBashEnv`, `decodeBashOutput`, `terminateProcessTree` | high |
 | `src/analysis/classify.ts:isManifestFile` | Recognizes project manifests using the project-type mapping. | `classifyFileRole`, `rankImportantFiles` | `manifestProjectType` | medium |
 | `src/analysis/rank.ts:rankImportantFiles` | Ranks configuration and important documentation, prioritizing diversity in the first ten positions and filling unused positions from overflow. | `inspectWorkspace`, `projectAnalysis` | `isManifestFile`, `inDegreeByPath` | medium |
-| `src/searchOps.ts:searchWorkspace` | Executes lexical search and attaches optional structured analysis with explicit status. | `registerWorkspaceTools` | `searchWorkspaceStructured` | high |
+| `src/searchOps.ts:searchWorkspace` | Executes lexical search (via guarded ripgrep for shared-Gemini regex) and attaches optional structured analysis with explicit status. | `registerWorkspaceTools` | `withGuardedRipgrep`, `searchWorkspaceStructured` | high |
 
 ## Cross-Cutting Dependencies
 
-Workspace resolution and permission checks apply to both the new status hub and legacy read actions. The structured search presentation is selected in `src/tools/workspace.ts` using the analysis status and search filters.
+Workspace resolution and permission checks apply to both the new status hub and legacy read actions. The structured search presentation is selected in `src/tools/workspace.ts` using the analysis status and search filters. Bash modules follow a strict DAG (`src/bashPolicy.ts` <- `src/bashEnv.ts` <- `src/bashOps.ts`), with `src/bashOps.ts` preserving all historical exports for existing callers.
 
 ## Risk Notes
 
-Test opt-in registration and workspace access when changing status handlers. Test scoped and cached inspection results when changing ranking, and verify lexical output preservation for partial, filtered, or unavailable structured results.
+Test opt-in registration and workspace access when changing status handlers. Test POSIX permission and symlink-chain edge cases in `test/guarded-ripgrep.test.mjs` when modifying `src/guardedRipgrep.ts`. Preserve all `src/bashOps.ts` re-exports and test `test/bash-policy.test.mjs` and `test/dev-tools.test.mjs` when touching Bash policy or environment modules.

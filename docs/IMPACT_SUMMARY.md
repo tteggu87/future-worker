@@ -1,7 +1,7 @@
 ---
 status: Active
 source_of_truth: No
-last_updated: 2026-12-21
+last_updated: 2026-12-28
 superseded_by: N/A
 ---
 
@@ -9,66 +9,56 @@ superseded_by: N/A
 
 ## Changed
 
-- Read-only `status` registrations use the enabled backend set and share the original checkpoint, Visual QA, and job readers. The temporary companion tools have been replaced.
-- Manifest recognition and project type detection share a mapping. Important-file ranking prioritizes scope root and diverse nested candidates, preserving overflow.
-- Structured search exposes its outcome directly and renders one grouped view when complete and unfiltered. Lexical output is retained for other cases.
-- Visual QA Git metadata uses separate temporary storage to prevent launcher caches from polluting capture staging on macOS.
-- Added missing keys to the four existing entity manifest entries to satisfy the repository documentation validator.
-- The plan supplied for this change remains active pending full test verification.
+- **Guarded ripgrep resolution (`src/guardedRipgrep.ts`, `test/guarded-ripgrep.test.mjs`)**:
+  - Allowed macOS (`darwin`) operator- or root-owned `0775` ancestor directories in group `wheel` (`0`) or `admin` (`80`) (covering default Apple Silicon Homebrew layouts) while keeping executable file trust strict (`0o022 === 0`).
+  - Added component-by-component directory and symlink-chain traversal (up to 40 hops) against canonicalized workspace roots so intermediate directory or executable symlinks cannot cross into workspaces or untrusted directories.
+  - Enforced non-empty override precedence (`FUTURE_WORKER_RIPGREP`, then `CODEXPRO_GEMINI_RIPGREP`, then absolute `PATH`), stopping on invalid non-empty overrides and returning path-free diagnostics for relative overrides, workspace containment, untrusted permissions, and missing binaries.
+  - Added unit, filesystem-fixture, and end-to-end MCP regex search tests in `test/guarded-ripgrep.test.mjs`.
+- **Bash module split (`src/bashPolicy.ts`, `src/bashEnv.ts`, `src/bashOps.ts`)**:
+  - Split `src/bashOps.ts` (944 lines) into a strict one-way DAG: `src/bashPolicy.ts` (allowlists, session/workspace eligibility) <- `src/bashEnv.ts` (environment construction, Bash invocation/status probing, Windows output decoding) <- `src/bashOps.ts` (process execution, batch validation/execution, process-tree termination, and 100% re-exports of existing public symbols).
+- **Repo docs and memory alignment**:
+  - Replaced scaffold placeholders in `docs/LAYERS.md`, `docs/ROADMAP.md`, and `wiki/_meta/index.md`.
+  - Updated `docs/CURRENT_STATE.md`, `docs/repo-map/MODULES.md`, `docs/repo-map/SYMBOL_GRAPH.md`, `docs/plans/sleek-mcp-architecture.ko.md` (`Completed`), `docs/plans/README.md`, and `wiki/_meta/log.md`.
 
-Changed paths:
+Changed paths (working tree over base commit `041a26179f3f131309eab4a9b1227947b8aa4dae`):
 
-- `README.en.md`
-- `README.md`
+- `src/guardedRipgrep.ts`
+- `src/bashPolicy.ts`
+- `src/bashEnv.ts`
+- `src/bashOps.ts`
+- `test/guarded-ripgrep.test.mjs`
 - `docs/CURRENT_STATE.md`
 - `docs/IMPACT_SUMMARY.md`
+- `docs/LAYERS.md`
+- `docs/ROADMAP.md`
 - `docs/plans/README.md`
 - `docs/plans/sleek-mcp-architecture.ko.md`
-- `docs/repo-map/ENTRYPOINTS.md`
 - `docs/repo-map/MODULES.md`
 - `docs/repo-map/SYMBOL_GRAPH.md`
-- `examples/visual-qa/README.md`
-- `intelligence/manifests/entities.yaml`
-- `skills/visual-qa/SKILL.md`
-- `src/analysis/classify.ts`
-- `src/analysis/index.ts`
-- `src/analysis/rank.ts`
-- `src/analysis/types.ts`
-- `src/mcp.ts`
-- `src/searchOps.ts`
-- `src/tools/checkpoint.ts`
-- `src/tools/codexTasks.ts`
-- `src/tools/geminiJobs.ts`
-- `src/tools/status.ts`
-- `src/tools/visualQa.ts`
-- `src/tools/workspace.ts`
-- `src/visualQa/runner.ts`
-- `test/dev-tools.test.mjs`
-- `test/optin-extensions.test.mjs`
-- `test/visual-qa-full.test.mjs`
+- `wiki/_meta/index.md`
 - `wiki/_meta/log.md`
 
 ## Checked Not Changed
 
-- `package.json` and `package-lock.json`: no dependency or test script changes.
-- `SECURITY.md` and `src/guard.ts`: existing workspace guard and credential boundaries are used by the shared handlers.
+- `package.json` and `package-lock.json`: no dependency or script changes.
+- `SECURITY.md`, `src/guard.ts`, and `src/tools/*`: existing callers continue importing from `src/bashOps.ts` without breaking API changes.
 
 ## Remaining Legacy
 
-- The existing `checkpoint`, `visual_qa`, and `workspace_job` read actions are supported for compatibility.
+- Existing `checkpoint`, `visual_qa`, and `workspace_job` read actions remain supported for compatibility alongside `status`.
+- Always-true `geminiProfile` checks and `CODEXPRO_*` compatibility environment variables remain tracked in [Roadmap](ROADMAP.md).
 
 ## Remaining Drift
 
-- Full HTTP, OAuth, and ingress integration verification requires an execution environment that permits localhost listeners. The current sandbox denies `listen` with `EPERM`.
+- None blocking; remaining structural follow-ups are tracked in [Roadmap](ROADMAP.md).
 
 ## New Terms Or Contracts
 
-- `status.kind`: backend-dependent read-only status choices with workspace and per-kind parameter validation.
-- `StructuredSearchResult.status`: `ok`, `partial`, `lexical_fallback`, `disabled`, or `error`.
+- `isTrustedRipgrepExecutable` / `isTrustedRipgrepDirectory`: POSIX trust predicates exported from `src/guardedRipgrep.ts` (Darwin GID 0/80 `0775` exception scoped to directories only; executables require `(mode & 0o022) === 0`).
+- Bash DAG boundary: `src/bashPolicy.ts` <- `src/bashEnv.ts` <- `src/bashOps.ts` (with `src/bashOps.ts` preserving all historical exports).
 
 ## Validator Summary
 
-- macOS arm64, Node.js v24.14.1: `npm test` completed the build, with 35 tests passed and 26 failed on `listen EPERM` at `127.0.0.1`, for 61 tests total.
-- All 11 developer-tool tests passed in a supplemental in-memory MCP diagnostic run, including the checkpoint write/restore and inspection integration flows. The Visual QA and status registration/wait tests passed in the full run.
-- `repo_docs.py verify --impacted` found no configured feature checks. `repo_docs.py review-packet` reported no completeness gaps.
-- `repo_docs.py gate --finalize` passed with zero errors and zero warnings. Receipt: `state/repo_docs_finalize.json`.
+- Base commit `041a261` host verification (2026-12-28, macOS arm64, Node.js v24): `npm test` passed **61/61** tests (closing the sandbox `listen EPERM` verification gap from 2026-12-21).
+- Current working tree verification (2026-12-28, macOS arm64, Node.js v24): `npm test` (`npm run build && node --test`) passed **63/63** tests (0 failed, 3.69s), including all new guarded ripgrep unit, symlink-chain, Homebrew layout, and live MCP regex search tests.
+- Repo Docs CLI checks (`repo_docs.py impact`, `repo_docs.py gate --gear full --finalize`, `repo_docs.py gate --verify-finalized`) are run immediately after documentation updates; receipt stored in `state/repo_docs_finalize.json`.
