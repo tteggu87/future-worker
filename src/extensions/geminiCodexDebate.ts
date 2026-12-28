@@ -11,6 +11,7 @@ import {
 } from "./geminiJobQueue.js";
 
 export const CODEX_DEBATE_TOOLS = ["codex_debate", "get_codex_debate", "cancel_codex_debate"] as const;
+export const CODEX_DEBATE_WAIT_MAX_MS = 45_000;
 const MAX_SETTINGS_BYTES = 64 * 1024;
 const DEFAULT_TIMEOUT_MS = 120_000;
 const MAX_TIMEOUT_MS = 240_000;
@@ -154,6 +155,7 @@ export class GeminiCodexDebate {
         name: "Gemini Codex debate",
         statePath: path.join(path.dirname(filename), "gemini-codex-debate"),
         allowedWorkspaces: this.settings.allowedWorkspaces,
+        waitMaxMs: CODEX_DEBATE_WAIT_MAX_MS,
         maxQueueWaitMs: 2 * this.maxTimeoutMs,
         runnerTimeoutMs: ({ timeoutMs }) => timeoutMs,
         outputSchema: debateOutputSchema.partial(),

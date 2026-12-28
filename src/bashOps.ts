@@ -198,8 +198,10 @@ export async function runBash(
     if (current.path !== directory.path || current.dev !== directory.dev || current.ino !== directory.ino) {
       throw new WorkspaceError("Bash batch cwd changed after validation.");
     }
-    // Check the directory the child actually entered, before any project code runs.
-    args = ["--noprofile", "--norc", "-c", MAC_BASH_BATCH_PRELUDE, "future-worker-bash-batch", `${directory.dev}:${directory.ino}`, command];
+    // On macOS, also verify the directory the child actually entered before any project code runs.
+    if (process.platform === "darwin") {
+      args = ["--noprofile", "--norc", "-c", MAC_BASH_BATCH_PRELUDE, "future-worker-bash-batch", `${directory.dev}:${directory.ino}`, command];
+    }
   }
   if (request?.aborted) throw new WorkspaceError("Bash request was cancelled before execution.");
   const remainingMs = options.batch ? options.batch.deadline - performance.now()

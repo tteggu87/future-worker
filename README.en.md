@@ -36,10 +36,10 @@
 
 | Area | Tools & Highlights |
 | --- | --- |
-| **Multi-Workspace & Discovery** | `list_workspaces`, `open_workspace`, `tree`, ripgrep structured `search` (`auto`/`text`/`symbol`/`references`/`impact`), repository & symbol map `inspect_workspace` |
-| **Precision Reads & Atomic Edits** | Batch & `outline` mode `read`, SHA-256 preimage-verified `write` / multi-file `apply_patch`, automatic secret redaction |
+| **Multi-Workspace & Discovery** | `list_workspaces`, compound bootstrap `open_workspace` (`include_inspect`, `include_git_status`, `include_git_log`, `read_files`), `tree`, ripgrep multi-query (`queries[]`), `include_sha256`, and structured `search` (`auto`/`text`/`symbol`/`references`/`impact`), repository & symbol map `inspect_workspace` |
+| **Precision Reads & Atomic Edits** | Batch & `outline` mode `read`, unified atomic `apply_patch` (create, full replace, and partial edits across up to 32 files with SHA-256 preimage verification), automatic secret redaction |
 | **Rollback & Git** | Protected mutation journal via `status` (`checkpoints`) and dry-run preview via `checkpoint` (`restore`), unified `git` (`status`/`diff`/`log`/`impact`), published skills via `load_skill` |
-| **Tiered Bash Execution** | Allowlisted **Safe Bash** (`--bash-safe`, with batch check execution) and full host shell **Full Bash** (`--bash-full`) |
+| **Tiered Bash Execution** | Allowlisted **Safe Bash** (`--bash-safe`) and full host shell **Full Bash** (`--bash-full`), both supporting ordered batch execution (`commands[]`, up to 8 commands) |
 | **Visual QA & Google Drive** | Capture runs via `visual_qa` (`run`), read-only `status` (`visual_qa_presets`/`visual_qa_latest`/`jobs`/`job`), job cancellation via `workspace_job` (`cancel`), Playwright `builtin-web` and `command` adapters, runtime audit, and Drive links to the overview, diffs, and individual captures |
 | **Operations & Opt-in Extensions** | Bearer-authenticated `/healthz` + JSONL diagnostics, bundled skills (`skills/visual-qa`, `skills/gemini-frontend-design`), opt-in Codex Debate, Codex Tasks (+Git Publish), and isolated VM validation |
 
@@ -55,7 +55,7 @@ For disjoint excerpts, pass `{"ranges":[{"start_line":1,"end_line":5},{"start_li
 
 The preview limit is 64,000 bytes. The per-file scan limit defaults to 8 MiB. Set `FUTURE_WORKER_MAX_READ_SCAN_BYTES` before launch to adjust it up to 32 MiB. Batch requests share 8 MiB, so use a single `path` for larger files. Text search and partial edits use the same per-file scan limit.
 
-Search shows context near hits on long lines. Check the matching line with `read` and `around_line`, then supply the current SHA-256 and path to `edit`. For example, `{"start_line":420,"end_line":420,"old_text":"Draft","new_text":"Ready"}` restricts an exact replacement to line 420. The same bounds work in `apply_patch.changes[].edits[]`. Each edit uses the line numbers after previous edits. Work from bottom to top to keep earlier lines stable. Workspace search, full writes and input payloads retain their budgets. Large changes can return partial previews.
+Search shows context near hits on long lines. Check the matching line with `read` and `around_line` (or pass `include_sha256: true` to `search`), then supply the current SHA-256 and path to `apply_patch.changes[]`. For example, `{"start_line":420,"end_line":420,"old_text":"Draft","new_text":"Ready"}` inside `edits[]` restricts an exact replacement to line 420. A single `apply_patch` call can mix file creations (`expected_sha256: null` + `content`), full replacements (`expected_sha256` + `content`), and partial edits (`expected_sha256` + `edits`) across up to 32 files atomically. Each edit uses the line numbers after previous edits. Work from bottom to top to keep earlier lines stable. Workspace search, full writes and input payloads retain their budgets. Large changes can return partial previews.
 
 Checkpoint retention normally uses up to 50 MiB per workspace. A restore can use up to 66 MiB for the pinned backup and inverse copy. Keep a compatible reader while checkpoints over 5 MiB remain.
 
@@ -92,7 +92,7 @@ Keep the launcher window open while using Gemini. Press `Ctrl+C` to stop Future 
 | Tier | Mode | Allowed Capabilities | CLI Flags |
 | :---: | --- | --- | --- |
 | **`1`** | **Read-only** *(default)* | Multi-workspace discovery, `tree`, `search`, `inspect_workspace`, batch/outline `read`, `git`, `load_skill` | *(default)* |
-| **`2`** | **Edit files** | `write` / `edit` / `apply_patch`, checkpoint rollback | `--write` |
+| **`2`** | **Edit files** | Atomic multi-file `apply_patch` (create, replace, partial edit), checkpoint rollback | `--write` |
 | **`4`** | **Edit + Safe Bash** | Everything in `2` plus allowlisted build, test, lint, and typecheck commands | `--write --bash-safe` |
 | **`3`** | **Edit + Full Bash** | Everything in `2` plus unrestricted shell commands as your local account | `--write --bash-full` |
 

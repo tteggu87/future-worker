@@ -4,14 +4,18 @@ import { z } from "zod";
 import { inDegreeByPath } from "../analysis/graph.js";
 import { DEFAULT_ANALYSIS_LIMITS, inspectWorkspace, type StructuredSearchResult, type WorkspaceAnalysis } from "../analysis/index.js";
 import { isWritableGeminiBashWorkspace, workspaceAllowsFullGeminiBash } from "../bashOps.js";
-import { checkpointConfigurations } from "../config.js";
-import { geminiGitChanges } from "../extensions/geminiWorkspace.js";
+import { checkpointConfigurations, readScanLimit } from "../config.js";
+import { geminiGitChanges, geminiGitLog } from "../extensions/geminiWorkspace.js";
 import type { PublishedSkills } from "../extensions/skillsCatalog.js";
+import { fileDigest, readFileImage } from "../fileImages.js";
 import { repoTree } from "../fsOps.js";
+import { gitLog, readGitReviewStatus } from "../gitOps.js";
 import { WorkspaceError, type Workspace } from "../guard.js";
+import { pathRedactions, redactPathsInText } from "../pathLabels.js";
 import { readBoundedText } from "../readPreview.js";
 import { readHint, searchWorkspace } from "../searchOps.js";
 import type { WorkspaceProject } from "../workspaceCatalog.js";
+import { batchReadFile, readBatchToolResult, type BatchFile } from "./batchRead.js";
 import type { CheckpointJournal } from "./checkpoint.js";
 import { READ_ONLY_ANNOTATIONS, limitInt, parseBool, textResult,
   type RegisterTool, type WorkspaceIdSchema, type WorkspaceToolContext } from "./contracts.js";
@@ -19,6 +23,26 @@ import { workspaceWriteRestriction } from "./files.js";
 
 const SKILL_FILE_LIST_TEXT_MAX_BYTES = 16_000;
 const SKILL_DESCRIPTION_SUMMARY_MAX_CHARS = 180;
+const MAX_OPEN_WORKSPACE_READ_FILES = 16;
+const DEFAULT_OPEN_WORKSPACE_READ_BYTES = 32_000;
+const MAX_SEARCH_QUERIES = 5;
+const MAX_SEARCH_SHA256_FILES = 8;
+const MAX_SEARCH_SHA256_TOTAL_BYTES = 16 * 1024 * 1024;
+
+function detectLineEnding(data: Buffer): "LF" | "CRLF" | "mixed" | "none" {
+  let crlf = 0;
+  let lf = 0;
+  for (let i = 0; i < data.length; i += 1) {
+    if (data[i] === 0x0a) {
+      if (i > 0 && data[i - 1] === 0x0d) crlf += 1;
+      else lf += 1;
+    }
+  }
+  if (crlf && lf) return "mixed";
+  if (crlf) return "CRLF";
+  if (lf) return "LF";
+  return "none";
+}
 
 function summarizeSkillDescription(description: string, maxChars = SKILL_DESCRIPTION_SUMMARY_MAX_CHARS): string {
   const normalized = description.replace(/\s+/gu, " ").trim();
@@ -207,7 +231,7 @@ export function registerWorkspaceTools(
   async function workspaceCapabilities(workspace: Workspace) {
     const denied = workspaceWriteRestriction(config, workspace, checkpointStore);
     const writeEnabled = config.writeMode === "workspace" && denied !== "workspace_read_only";
-    const writeAvailable = writeEnabled && denied === undefined && hasTool("write");
+    const writeAvailable = writeEnabled && denied === undefined && hasTool("apply_patch");
     const checkpointEnabled = checkpointConfigurations(config).some(({ root }) => root === workspace.root);
     const checkpointAvailable = writeAvailable && checkpointStore?.appliesTo(workspace) === true;
     const bashMode = !hasTool("bash") ? "off"
@@ -282,9 +306,113 @@ export function registerWorkspaceTools(
     });
   });
 
+  async function runWorkspaceInspection(
+    workspace: Workspace,
+    opts: {
+      path?: string;
+      detail?: "summary" | "full";
+      maxFiles?: number;
+      includeSymbols?: boolean;
+      includeRelationships?: boolean;
+      maxSymbols?: number;
+      maxRelationships?: number;
+    }
+  ) {
+    const summaryMode = opts.detail === "summary";
+    const includeSymbols = opts.includeSymbols ?? !summaryMode;
+    const includeRelationships = opts.includeRelationships ?? !summaryMode;
+    const result = await inspectWorkspace(config, guard, workspace, {
+      path: opts.path,
+      includeSymbols,
+      includeRelationships
+    });
+    const limits = config.analysisLimits ?? DEFAULT_ANALYSIS_LIMITS;
+    const fileLimit = limitInt(opts.maxFiles, summaryMode ? 100 : 300, 1, limits.maxInventoryFiles);
+    const symbolLimit = limitInt(opts.maxSymbols, 500, 1, limits.maxSymbols);
+    const relationshipLimit = limitInt(opts.maxRelationships, 800, 1, limits.maxRelationships);
+    const files = result.files.slice(0, fileLimit);
+    const symbols = !includeSymbols ? [] : result.symbols.slice(0, symbolLimit);
+    const relationships = !includeRelationships ? [] : result.relationships.slice(0, relationshipLimit);
+    const outputLimited = files.length < result.files.length ||
+      (includeSymbols && symbols.length < result.symbols.length) ||
+      (includeRelationships && relationships.length < result.relationships.length);
+    const outputWarnings = [
+      ...result.warnings,
+      ...(outputLimited ? ["Structured output was limited. Use path or max_* arguments to request a narrower or larger result."] : [])
+    ];
+    const returned = `${files.length} files, ${symbols.length} symbols, ${relationships.length} relationships`;
+    const entrypoints = result.entrypoints.slice(0, 8).map(analysisTextLabel).filter(value => Buffer.byteLength(value, "utf8") <= 320);
+    const omittedEntrypoints = result.entrypoints.length - entrypoints.length;
+    const entrypointText = [entrypoints.join(", "), omittedEntrypoints ? `(${omittedEntrypoints} omitted from text)` : ""].filter(Boolean).join(" ") || "none detected";
+    const bodyLines = [
+      `Workspace: ${workspace.root}`,
+      `Scope: ${result.scope}`,
+      `Projects in scope: ${result.projectTypes.join(", ") || "none detected"}`,
+      `Languages: ${result.languages.join(", ") || "unknown"}`,
+      `Entrypoints: ${entrypointText}`,
+      `Coverage: ${result.coverage.analyzedFiles}/${result.coverage.inventoryFiles} files analyzed, ${result.coverage.symbolCount} symbols, ${result.coverage.relationshipCount} relationships${result.coverage.truncated ? " (partial)" : ""}`,
+      `Structured records: ${returned}`,
+      ...analysisTextExamples({ files, symbols, relationships }, result.relationships),
+      ...analysisHighlights(result),
+      ...(outputWarnings.length ? ["", "## Warnings", "", ...outputWarnings.map((warning) => `- ${warning}`)] : [])
+    ];
+    return {
+      text: ["# Workspace Analysis", "", ...bodyLines].join("\n"),
+      body: bodyLines.join("\n"),
+      structured: {
+        schema_version: 1, workspace_id: workspace.id, root: workspace.root, path: result.scope,
+        languages: result.languages, project_types: result.projectTypes, entrypoints: result.entrypoints,
+        important_files: result.importantFiles, areas: result.areas, files, symbols, relationships,
+        coverage: result.coverage, warnings: outputWarnings, output_limited: outputLimited,
+        returned: { files: files.length, symbols: symbols.length, relationships: relationships.length },
+        cache: result.cache
+      }
+    };
+  }
+
+  async function collectMatchedFileDigests(workspace: Workspace, matchedPaths: readonly string[]) {
+    const unique: string[] = [];
+    const seen = new Set<string>();
+    for (const rel of matchedPaths) {
+      if (!rel || seen.has(rel)) continue;
+      seen.add(rel);
+      unique.push(rel);
+    }
+    const selected = unique.slice(0, MAX_SEARCH_SHA256_FILES);
+    const omitted = Math.max(0, unique.length - selected.length);
+    const fileByteLimit = config.maxReadScanBytes ?? readScanLimit();
+    let remaining = MAX_SEARCH_SHA256_TOTAL_BYTES;
+    const fileSha256: Record<string, string> = {};
+    const fileMetadata: Array<{ path: string; sha256: string; bytes: number; line_ending: "LF" | "CRLF" | "mixed" | "none" }> = [];
+    for (const rel of selected) {
+      if (remaining <= 0) break;
+      try {
+        const resolved = guard.resolve(workspace, rel);
+        const image = await readFileImage(resolved.absPath, Math.min(fileByteLimit, remaining), rel);
+        if (!image || image.data.includes(0)) continue;
+        remaining -= image.data.length;
+        const digest = fileDigest(image.data);
+        const lineEnding = detectLineEnding(image.data);
+        fileSha256[rel] = digest;
+        fileMetadata.push({ path: rel, sha256: digest, bytes: image.data.length, line_ending: lineEnding });
+      } catch {
+        // Skip files that disappeared, exceed scan limits, or cannot be verified safely.
+      }
+    }
+    const lines = fileMetadata.map(item => `- ${item.path}: ${item.sha256} (${item.line_ending}, ${item.bytes} bytes)`);
+    if (omitted > 0) lines.push(`(${omitted} additional matched file${omitted === 1 ? "" : "s"} omitted from SHA-256 summary.)`);
+    const textSection = lines.length ? `## File SHA-256\n${lines.join("\n")}` : "";
+    return {
+      file_sha256: fileSha256,
+      file_metadata: fileMetadata,
+      ...(omitted > 0 ? { file_sha256_omitted: omitted } : {}),
+      textSection
+    };
+  }
+
   register("open_workspace", {
     title: "Open Workspace",
-    description: "Open an allowed project by alias, workspace ID, or root/path. Use the returned workspace_id in subsequent project calls.",
+    description: "Open an allowed project by alias, workspace ID, or root/path. Optionally gather tree, AGENTS.md, git status/log, workspace inspection, and up to 16 files in one call.",
     inputSchema: {
       project: z.string().trim().min(1).optional().describe("Project alias returned by list_workspaces."),
       workspace_id: z.string().trim().min(1).optional().describe("Workspace ID returned by list_workspaces."),
@@ -295,7 +423,15 @@ export function registerWorkspaceTools(
       max_files: z.number().int().min(1).max(3000).optional().describe("Maximum tree entries. Default: 500."),
       include_skills: z.boolean().optional().describe("List operator-published skills for this workspace. Default: false."),
       include_agents: z.boolean().optional().describe("Include the workspace AGENTS.md when it fits within 8 KiB."),
-      include_git_status: z.boolean().optional().describe("Include the bounded Git status.")
+      include_git_status: z.boolean().optional().describe("Include the bounded Git status."),
+      include_git_log: z.union([z.boolean(), z.number().int().min(1).max(10)]).optional()
+        .describe("Include recent HEAD commit history (1 to 10 commits; true defaults to 5). Default: false."),
+      include_inspect: z.union([z.boolean(), z.enum(["summary", "full"])]).optional()
+        .describe("Include bounded repository analysis (true or 'summary' for a fast overview, 'full' for symbols and relationships). Default: false."),
+      read_files: z.array(z.union([z.string().min(1).max(512), batchReadFile])).min(1).max(MAX_OPEN_WORKSPACE_READ_FILES).optional()
+        .describe("Read up to 16 workspace-relative files in the same call. Each item can be a path string or a read files entry."),
+      read_max_bytes: z.number().int().min(1000).max(256_000).optional()
+        .describe("Maximum shared preview bytes for read_files. Defaults to 32,000 bytes, capped by server config.")
     },
     annotations: READ_ONLY_ANNOTATIONS
   }, async (args) => {
@@ -330,33 +466,110 @@ export function registerWorkspaceTools(
     const sections = [
       `# Workspace\n\nWorkspace: ${workspace.id}\nName: ${path.basename(workspace.root)}\nRoot: ${workspace.root}\nWrite: ${capabilities.write.available}\nBash: ${capabilities.bash.mode}`
     ];
-    let agentsText: string | undefined;
-    if (args.include_agents) {
-      try {
-        const resolved = guard.resolve(workspace, "AGENTS.md");
-        const stat = await fsp.stat(resolved.absPath);
-        if (stat.isFile() && stat.size <= 8192) {
-          agentsText = (await readBoundedText(guard, workspace, resolved.absPath, resolved.relPath, 8192)).text;
-          sections.push(`## Workspace instructions (AGENTS.md)\n\n${agentsText}`);
+
+    const gitLogLimit = args.include_git_log === true
+      ? 5
+      : typeof args.include_git_log === "number" ? args.include_git_log : undefined;
+    const redactReadPaths = config.exposeAbsolutePaths
+      ? undefined
+      : (() => {
+        const paths = pathRedactions(config, { root: workspace.root, workspace_id: workspace.id });
+        return paths.length ? (text: string) => redactPathsInText(text, paths) : undefined;
+      })();
+
+    const [agentsText, gitInfo, treeText, inspectResult, readFilesResult] = await Promise.all([
+      (async (): Promise<string | undefined> => {
+        if (!args.include_agents) return undefined;
+        try {
+          const resolved = guard.resolve(workspace, "AGENTS.md");
+          const stat = await fsp.stat(resolved.absPath);
+          if (stat.isFile() && stat.size <= 8192) {
+            return (await readBoundedText(guard, workspace, resolved.absPath, resolved.relPath, 8192)).text;
+          }
+        } catch { /* No AGENTS.md or unreadable */ }
+        return undefined;
+      })(),
+      (async (): Promise<{ statusText?: string; logText?: string; logStructured?: unknown }> => {
+        if (!args.include_git_status && gitLogLimit === undefined) return {};
+        try {
+          if (process.platform === "win32") {
+            let statusText: string | undefined;
+            if (args.include_git_status) {
+              const st = await readGitReviewStatus(config, guard, workspace, { untrackedMode: "summary" });
+              statusText = st.error || st.status;
+            }
+            let logText: string | undefined;
+            let logStructured: unknown;
+            if (gitLogLimit !== undefined) {
+              const history = gitLog(config, workspace, gitLogLimit);
+              logText = history;
+              logStructured = { available: !history.startsWith("fatal:") && !history.startsWith("git unavailable"), text: history };
+            }
+            return { statusText, logText, logStructured };
+          }
+          if (args.include_git_status) {
+            const changes = await geminiGitChanges(config, guard, workspace, {
+              status: true, diff: false, untrackedMode: "summary", logLimit: gitLogLimit
+            });
+            const history = gitLogLimit !== undefined ? (changes.log ?? await geminiGitLog(config, workspace, gitLogLimit)) : undefined;
+            const logText = history
+              ? (history.available
+                ? history.commits.map(commit => `${commit.hash} ${commit.date} ${commit.subject}`).join("\n") || "No commits."
+                : `Git history is unavailable for this workspace (${history.reason}).`)
+              : undefined;
+            return { statusText: changes.status, logText, logStructured: history };
+          }
+          if (gitLogLimit !== undefined) {
+            const history = await geminiGitLog(config, workspace, gitLogLimit);
+            const logText = history.available
+              ? history.commits.map(commit => `${commit.hash} ${commit.date} ${commit.subject}`).join("\n") || "No commits."
+              : `Git history is unavailable for this workspace (${history.reason}).`;
+            return { logText, logStructured: history };
+          }
+        } catch { /* Not a git repo */ }
+        return {};
+      })(),
+      (async (): Promise<string | undefined> => {
+        if (args.include_tree === false) return undefined;
+        const tree = await repoTree(config, guard, workspace, {
+          path: ".", maxDepth: limitInt(args.max_depth, 3, 1, 8), maxEntries: limitInt(args.max_files, 500, 1, 3000), includeHidden: false
+        });
+        return tree.text;
+      })(),
+      (async () => {
+        if (!args.include_inspect) return undefined;
+        if (config.analysisEnabled === false) {
+          return {
+            body: "Repository analysis is disabled.",
+            structured: { available: false, reason: "analysis_disabled" }
+          };
         }
-      } catch { /* No AGENTS.md or unreadable */ }
-    }
-    let gitStatusText: string | undefined;
-    if (args.include_git_status && process.platform !== "win32") {
-      try {
-        const changes = await geminiGitChanges(config, guard, workspace, { status: true, diff: false, untrackedMode: "summary" });
-        gitStatusText = changes.status;
-        sections.push(`## Git status\n\n${gitStatusText}`);
-      } catch { /* Not a git repo */ }
-    }
-    let treeText: string | undefined;
-    if (args.include_tree !== false) {
-      const tree = await repoTree(config, guard, workspace, {
-        path: ".", maxDepth: limitInt(args.max_depth, 3, 1, 8), maxEntries: limitInt(args.max_files, 500, 1, 3000), includeHidden: false
-      });
-      treeText = tree.text;
-      sections.push(`## Files\n\n${treeText}`);
-    }
+        const detail = args.include_inspect === "full" ? "full" : "summary";
+        const inspected = await runWorkspaceInspection(workspace, {
+          detail,
+          maxFiles: detail === "summary" ? 60 : 150,
+          maxSymbols: 200,
+          maxRelationships: 300
+        });
+        return { body: inspected.body, structured: inspected.structured };
+      })(),
+      (async () => {
+        if (!args.read_files?.length) return undefined;
+        const normalized: BatchFile[] = args.read_files.map((item: string | BatchFile) =>
+          typeof item === "string" ? { path: item } : item
+        );
+        const batchBudget = Math.min(args.read_max_bytes ?? DEFAULT_OPEN_WORKSPACE_READ_BYTES, config.maxReadBytes);
+        return readBatchToolResult(config, guard, workspace, normalized, batchBudget, redactReadPaths);
+      })()
+    ]);
+
+    if (agentsText !== undefined) sections.push(`## Workspace instructions (AGENTS.md)\n\n${agentsText}`);
+    if (gitInfo.statusText !== undefined) sections.push(`## Git status\n\n${gitInfo.statusText}`);
+    if (gitInfo.logText !== undefined) sections.push(`## Git log\n\n${gitInfo.logText}`);
+    if (treeText !== undefined) sections.push(`## Files\n\n${treeText}`);
+    if (inspectResult !== undefined) sections.push(`## Workspace Analysis\n\n${inspectResult.body}`);
+    if (readFilesResult !== undefined) sections.push(`## Read files\n\n${readFilesResult.content[0].text}`);
+
     const skills = args.include_skills ? resolveSkills()?.forScope(workspace).summaries() ?? [] : undefined;
     if (skills?.length) {
       sections.push(`## Published skills\n\n${skills.map(s => `- ${s.name}: ${summarizeSkillDescription(s.description)}`).join("\n")}`);
@@ -371,7 +584,16 @@ export function registerWorkspaceTools(
       capabilities,
       ...(treeText !== undefined && { tree: treeText }),
       ...(agentsText !== undefined && { agents_text: agentsText }),
-      ...(gitStatusText !== undefined && { git_status: gitStatusText }),
+      ...(gitInfo.statusText !== undefined && { git_status: gitInfo.statusText }),
+      ...(gitInfo.logStructured !== undefined && { git_log: gitInfo.logStructured }),
+      ...(inspectResult !== undefined && { inspect: inspectResult.structured }),
+      ...(readFilesResult !== undefined && {
+        read_files: {
+          scanned_bytes: readFilesResult.structuredContent.scanned_bytes,
+          returned_bytes: readFilesResult.structuredContent.returned_bytes,
+          files: readFilesResult.structuredContent.files
+        }
+      }),
       ...(skills !== undefined && { published_skills: skills })
     });
   });
@@ -393,53 +615,16 @@ export function registerWorkspaceTools(
       annotations: READ_ONLY_ANNOTATIONS
     }, async (args) => {
       const workspace = workspaces.getWorkspace(args.workspace_id);
-      const summaryMode = args.detail === "summary";
-      const includeSymbols = args.include_symbols ?? !summaryMode;
-      const includeRelationships = args.include_relationships ?? !summaryMode;
-      const result = await inspectWorkspace(config, guard, workspace, {
+      const inspected = await runWorkspaceInspection(workspace, {
         path: args.path,
-        includeSymbols,
-        includeRelationships
+        detail: args.detail,
+        maxFiles: args.max_files,
+        includeSymbols: args.include_symbols,
+        includeRelationships: args.include_relationships,
+        maxSymbols: args.max_symbols,
+        maxRelationships: args.max_relationships
       });
-      const limits = config.analysisLimits ?? DEFAULT_ANALYSIS_LIMITS;
-      const fileLimit = limitInt(args.max_files, summaryMode ? 100 : 300, 1, limits.maxInventoryFiles);
-      const symbolLimit = limitInt(args.max_symbols, 500, 1, limits.maxSymbols);
-      const relationshipLimit = limitInt(args.max_relationships, 800, 1, limits.maxRelationships);
-      const files = result.files.slice(0, fileLimit);
-      const symbols = !includeSymbols ? [] : result.symbols.slice(0, symbolLimit);
-      const relationships = !includeRelationships ? [] : result.relationships.slice(0, relationshipLimit);
-      const outputLimited = files.length < result.files.length ||
-        (includeSymbols && symbols.length < result.symbols.length) ||
-        (includeRelationships && relationships.length < result.relationships.length);
-      const outputWarnings = [
-        ...result.warnings,
-        ...(outputLimited ? ["Structured output was limited. Use path or max_* arguments to request a narrower or larger result."] : [])
-      ];
-      const returned = `${files.length} files, ${symbols.length} symbols, ${relationships.length} relationships`;
-      const entrypoints = result.entrypoints.slice(0, 8).map(analysisTextLabel).filter(value => Buffer.byteLength(value, "utf8") <= 320);
-      const omittedEntrypoints = result.entrypoints.length - entrypoints.length;
-      const entrypointText = [entrypoints.join(", "), omittedEntrypoints ? `(${omittedEntrypoints} omitted from text)` : ""].filter(Boolean).join(" ") || "none detected";
-      const text = [
-        "# Workspace Analysis", "",
-        `Workspace: ${workspace.root}`,
-        `Scope: ${result.scope}`,
-        `Projects in scope: ${result.projectTypes.join(", ") || "none detected"}`,
-        `Languages: ${result.languages.join(", ") || "unknown"}`,
-        `Entrypoints: ${entrypointText}`,
-        `Coverage: ${result.coverage.analyzedFiles}/${result.coverage.inventoryFiles} files analyzed, ${result.coverage.symbolCount} symbols, ${result.coverage.relationshipCount} relationships${result.coverage.truncated ? " (partial)" : ""}`,
-        `Structured records: ${returned}`,
-        ...analysisTextExamples({ files, symbols, relationships }, result.relationships),
-        ...analysisHighlights(result),
-        ...(outputWarnings.length ? ["", "## Warnings", "", ...outputWarnings.map((warning) => `- ${warning}`)] : [])
-      ].join("\n");
-      return textResult(text, {
-        schema_version: 1, workspace_id: workspace.id, root: workspace.root, path: result.scope,
-        languages: result.languages, project_types: result.projectTypes, entrypoints: result.entrypoints,
-        important_files: result.importantFiles, areas: result.areas, files, symbols, relationships,
-        coverage: result.coverage, warnings: outputWarnings, output_limited: outputLimited,
-        returned: { files: files.length, symbols: symbols.length, relationships: relationships.length },
-        cache: result.cache
-      });
+      return textResult(inspected.text, inspected.structured);
     });
   }
 
@@ -469,36 +654,122 @@ export function registerWorkspaceTools(
 
   register("search", {
     title: "Search Files",
-    description: "Search text, regex (with ripgrep), or structured symbol/reference/impact queries in workspace files.",
+    description: "Search text, regex (with ripgrep), or structured symbol/reference/impact queries in workspace files. Pass query for a single search or queries (1 to 5 items) for a multi-query batch; pass include_sha256=true to also return full-file SHA-256 digests for up to 8 matched files.",
     inputSchema: {
       workspace_id: readWorkspaceId,
-      query: z.string().min(1).max(1024).describe("Text or regex to search for."),
-      regex: z.boolean().optional().describe("Treat query as a bounded regular expression using ripgrep. Default: false."),
+      query: z.string().min(1).max(1024).optional().describe("Text or regex to search for. Provide either query or queries (or symbol)."),
+      queries: z.array(z.string().min(1).max(1024)).min(1).max(MAX_SEARCH_QUERIES).optional()
+        .describe("Run 1 to 5 searches in one call sharing scope and options. Use instead of query."),
+      regex: z.boolean().optional().describe("Treat query/queries as bounded regular expressions using ripgrep. Default: false."),
       path: z.string().optional().describe("Directory or file relative to workspace root. Default: ."),
       root: z.string().optional().describe("Alias for path."),
       glob: z.string().max(256).optional().describe("Optional glob, for example src/**/*.ts."),
       include_hidden: z.boolean().optional().describe("Include hidden files that are not blocked. Default: false."),
       include_ignored: z.boolean().optional().describe("Include generated and cache files skipped by exploration."),
-      max_results: z.number().int().min(1).max(2000).optional().describe("Maximum results."),
+      max_results: z.number().int().min(1).max(2000).optional().describe("Maximum results (per query when using queries)."),
       intent: z.enum(["auto", "text", "symbol", "references", "impact"]).optional().describe("Optional structured search intent."),
       symbol: z.string().optional().describe("Optional symbol query. Uses repository analysis and overrides query text."),
-      include_tests: z.boolean().optional().describe("Include related tests in structured results. Default: false.")
+      include_tests: z.boolean().optional().describe("Include related tests in structured results. Default: false."),
+      include_sha256: z.boolean().optional().describe("Include full-file SHA-256 digests and line endings for up to 8 distinct matched files. Default: false.")
     },
     annotations: READ_ONLY_ANNOTATIONS
   }, async (args) => {
+    if (args.symbol !== undefined && args.queries !== undefined) {
+      throw new WorkspaceError("Use either symbol or queries, not both.");
+    }
+    if (args.symbol === undefined && (args.query === undefined) === (args.queries === undefined)) {
+      throw new WorkspaceError("Provide either query or queries (or symbol).");
+    }
     const workspace = workspaces.getWorkspace(args.workspace_id);
     const maxSearchResults = config.maxSearchResults ?? 200;
-    const result = await searchWorkspace(config, guard, workspace, {
-      query: args.query,
+    const includeSha256 = parseBool(args.include_sha256, false);
+    const sharedFilters = {
       regex: parseBool(args.regex, false),
       root: args.path ?? args.root ?? ".",
       glob: args.glob,
       includeHidden: parseBool(args.include_hidden, false),
       includeIgnored: parseBool(args.include_ignored, false),
-      maxResults: limitInt(args.max_results, maxSearchResults, 1, maxSearchResults),
       intent: args.intent,
-      symbol: args.symbol,
       includeTests: args.include_tests === undefined ? undefined : parseBool(args.include_tests, false)
+    };
+    const renderOne = (result: Awaited<ReturnType<typeof searchWorkspace>>) => {
+      const grouped = Boolean(
+        result.analysis &&
+        result.analysis.status === "ok" &&
+        result.analysis.matches.length > 0 &&
+        !args.glob &&
+        !sharedFilters.includeHidden &&
+        !sharedFilters.includeIgnored
+      );
+      let text = result.text;
+      if (result.analysis) {
+        const analysisText = structuredSearchText(result.analysis, grouped);
+        text = grouped ? analysisText : `${result.text}\n\n${analysisText}`;
+      }
+      const matchedPaths = (grouped && result.analysis ? result.analysis.matches : result.matches).map(m => m.path);
+      return { text, grouped, matchedPaths };
+    };
+
+    if (args.queries !== undefined) {
+      const queryList: string[] = args.queries;
+      const defaultPerQuery = Math.max(10, Math.floor(maxSearchResults / queryList.length));
+      const perQueryMax = limitInt(args.max_results, defaultPerQuery, 1, maxSearchResults);
+      const perQueryResults: Array<Record<string, unknown>> = [];
+      const sections: string[] = [];
+      const allMatchedPaths: string[] = [];
+      let remainingBytes = config.maxOutputBytes;
+      let anyTruncated = false;
+
+      // Run sequentially so multi-query regex batches never contend on guardedRipgrep's concurrency cap.
+      for (const [index, q] of queryList.entries()) {
+        const result = await searchWorkspace(config, guard, workspace, {
+          ...sharedFilters,
+          query: q,
+          maxResults: perQueryMax
+        });
+        const rendered = renderOne(result);
+        allMatchedPaths.push(...rendered.matchedPaths);
+        anyTruncated ||= result.truncated;
+        const entry: Record<string, unknown> = {
+          query: q,
+          matches: result.matches,
+          truncated: result.truncated,
+          used: result.used
+        };
+        if (result.coverage) entry.coverage = result.coverage;
+        if (result.analysis) entry.analysis = result.analysis;
+        perQueryResults.push(entry);
+
+        const header = `## Query ${index + 1}: ${analysisTextLabel(q)}`;
+        const share = Math.max(512, Math.floor(remainingBytes / (queryList.length - index)));
+        const sectionBody = boundedSearchLines(rendered.text.split("\n"), share).join("\n");
+        const section = `${header}\n${sectionBody}`;
+        remainingBytes = Math.max(0, remainingBytes - Buffer.byteLength(section, "utf8") - 2);
+        sections.push(section);
+      }
+
+      const structured: Record<string, unknown> = {
+        workspace_id: workspace.id,
+        root: workspace.root,
+        queries: perQueryResults,
+        truncated: anyTruncated
+      };
+      let text = sections.join("\n\n");
+      if (includeSha256) {
+        const digests = await collectMatchedFileDigests(workspace, allMatchedPaths);
+        structured.file_sha256 = digests.file_sha256;
+        structured.file_metadata = digests.file_metadata;
+        if (digests.file_sha256_omitted !== undefined) structured.file_sha256_omitted = digests.file_sha256_omitted;
+        if (digests.textSection) text += `\n\n${digests.textSection}`;
+      }
+      return textResult(text, structured);
+    }
+
+    const result = await searchWorkspace(config, guard, workspace, {
+      ...sharedFilters,
+      query: args.query ?? "",
+      symbol: args.symbol,
+      maxResults: limitInt(args.max_results, maxSearchResults, 1, maxSearchResults)
     });
     const structured: Record<string, unknown> = {
       workspace_id: workspace.id, root: workspace.root, matches: result.matches,
@@ -506,12 +777,14 @@ export function registerWorkspaceTools(
     };
     if (result.coverage) structured.coverage = result.coverage;
     if (result.analysis) structured.analysis = result.analysis;
-    let text = result.text;
-    if (result.analysis) {
-      const grouped = result.analysis.status === "ok" && result.analysis.matches.length > 0 &&
-        !args.glob && !parseBool(args.include_hidden, false) && !parseBool(args.include_ignored, false);
-      const analysisText = structuredSearchText(result.analysis, grouped);
-      text = grouped ? analysisText : `${result.text}\n\n${analysisText}`;
+    const rendered = renderOne(result);
+    let text = rendered.text;
+    if (includeSha256) {
+      const digests = await collectMatchedFileDigests(workspace, rendered.matchedPaths);
+      structured.file_sha256 = digests.file_sha256;
+      structured.file_metadata = digests.file_metadata;
+      if (digests.file_sha256_omitted !== undefined) structured.file_sha256_omitted = digests.file_sha256_omitted;
+      if (digests.textSection) text += `\n\n${digests.textSection}`;
     }
     return textResult(text, structured);
   });

@@ -11,7 +11,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { startBackend } from '../dist/http.js';
 
 const readTools = ['git', 'inspect_workspace', 'list_workspaces', 'open_workspace', 'read', 'search', 'tree'];
-const writeTools = ['apply_patch', 'write'];
+const writeTools = ['apply_patch'];
 const pixel = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aF9sAAAAASUVORK5CYII=',
   'base64'
@@ -153,21 +153,88 @@ test('writable workspace rejects stale edits and supports full Bash', async () =
       }]
     });
 
-    const file = { workspace_id, path: 'new.txt', content: 'new sample\n' };
-    const created = await call(client, 'write', file);
+    const createArgs = {
+      workspace_id,
+      changes: [{ path: 'nested/new.txt', expected_sha256: null, content: 'new sample\n' }]
+    };
+    const created = await call(client, 'apply_patch', createArgs);
     assert.equal(created.isError, undefined);
-    assert.equal(await readFile(join(root, 'new.txt'), 'utf8'), file.content);
-    await assertDenied(client, 'write', { ...file, content: 'unexpected overwrite\n' });
-    assert.equal(await readFile(join(root, 'new.txt'), 'utf8'), file.content);
-    const updated = { ...file, expected_sha256: created.structuredContent.sha256, content: 'updated sample\n' };
-    assert.equal((await call(client, 'write', updated)).isError, undefined);
-    assert.equal(await readFile(join(root, 'new.txt'), 'utf8'), updated.content);
-    await assertDenied(client, 'write', updated);
+    assert.equal(created.structuredContent.files[0].status, 'created');
+    assert.equal(await readFile(join(root, 'nested', 'new.txt'), 'utf8'), 'new sample\n');
+    // Re-creating an existing file with expected_sha256: null must fail.
+    await assertDenied(client, 'apply_patch', {
+      workspace_id,
+      changes: [{ path: 'nested/new.txt', expected_sha256: null, content: 'unexpected overwrite\n' }]
+    });
+    assert.equal(await readFile(join(root, 'nested', 'new.txt'), 'utf8'), 'new sample\n');
+    // Reject edits with null SHA, or both edits and content, or neither.
+    await assertDenied(client, 'apply_patch', {
+      workspace_id,
+      changes: [{ path: 'another.txt', expected_sha256: null, edits: [{ old_text: 'a', new_text: 'b' }] }]
+    });
+    await assertDenied(client, 'apply_patch', {
+      workspace_id,
+      changes: [{
+        path: 'nested/new.txt',
+        expected_sha256: created.structuredContent.files[0].sha256_after,
+        content: 'both\n',
+        edits: [{ old_text: 'new', new_text: 'both' }]
+      }]
+    });
+    await assertDenied(client, 'apply_patch', {
+      workspace_id,
+      changes: [{ path: 'nested/new.txt', expected_sha256: created.structuredContent.files[0].sha256_after }]
+    });
+    // Full replacement + partial edit + new file creation in one atomic batch.
+    const mixed = await call(client, 'apply_patch', {
+      workspace_id,
+      changes: [
+        { path: 'nested/new.txt', expected_sha256: created.structuredContent.files[0].sha256_after, content: 'updated sample\n' },
+        { path: 'sample.txt', expected_sha256: patched.structuredContent.files[0].sha256_after, edits: [{ old_text: 'second', new_text: 'third' }] },
+        { path: 'empty.txt', expected_sha256: null, content: '' }
+      ]
+    });
+    assert.equal(mixed.isError, undefined);
+    assert.deepEqual(mixed.structuredContent.files.map(f => [f.path, f.status]), [
+      ['nested/new.txt', 'updated'],
+      ['sample.txt', 'updated'],
+      ['empty.txt', 'created']
+    ]);
+    assert.equal(await readFile(join(root, 'nested', 'new.txt'), 'utf8'), 'updated sample\n');
+    assert.equal(await readFile(join(root, 'sample.txt'), 'utf8'), 'third sample\n');
+    assert.equal(await readFile(join(root, 'empty.txt'), 'utf8'), '');
+    // Stale full replacement must fail.
+    await assertDenied(client, 'apply_patch', {
+      workspace_id,
+      changes: [{ path: 'nested/new.txt', expected_sha256: created.structuredContent.files[0].sha256_after, content: 'stale\n' }]
+    });
 
     const bash = await call(client, 'bash', { workspace_id, command: 'printf future-worker-full-bash' });
     assert.equal(bash.isError, undefined);
     assert.equal(bash.structuredContent.exitCode, 0);
     assert.equal(bash.structuredContent.stdout, 'future-worker-full-bash');
+    // Full Bash batch execution runs ordered shell commands and stops after first failure.
+    const batchOk = await call(client, 'bash', {
+      workspace_id,
+      commands: ['printf step-1', 'echo step-2 | cat']
+    });
+    assert.equal(batchOk.isError, undefined);
+    assert.equal(batchOk.structuredContent.status, 'ok');
+    assert.deepEqual(batchOk.structuredContent.results.map(r => [r.status, r.exit_code]), [['ok', 0], ['ok', 0]]);
+    assert.match(batchOk.structuredContent.results[1].stdout, /step-2/);
+
+    const batchStop = await call(client, 'bash', {
+      workspace_id,
+      commands: ['printf before-fail', 'exit 7', 'printf should-skip']
+    });
+    assert.equal(batchStop.isError, undefined);
+    assert.equal(batchStop.structuredContent.status, 'failed');
+    assert.deepEqual(batchStop.structuredContent.results.map(r => [r.status, r.exit_code]), [
+      ['ok', 0],
+      ['failed', 7],
+      ['skipped', null]
+    ]);
+    await assertDenied(client, 'bash', { workspace_id, command: 'pwd', commands: ['pwd'] });
     await assertDenied(client, 'bash', { workspace_id, cwd: '..', command: 'pwd' });
   });
 });

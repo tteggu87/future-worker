@@ -22,7 +22,7 @@ const MAX_SERIALIZED_MESSAGE = 4 * 1024;
 const TRUNCATED_OUTPUT = "\n[output truncated]";
 export const GEMINI_OPERATION_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{7,127}$/;
 export const GEMINI_DEFAULT_WAIT_MS = 5_000;
-export const GEMINI_MAX_WAIT_MS = 25_000;
+export const GEMINI_MAX_WAIT_MS = 45_000;
 export { GEMINI_JOB_ID, readGeminiPrivateFile, type GeminiJobResult } from "./geminiJobState.js";
 
 let waitGroupCount = 0;

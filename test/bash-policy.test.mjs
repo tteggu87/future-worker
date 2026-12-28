@@ -86,8 +86,13 @@ test('bash-policy switches off -> safe -> full -> off without restarting backend
       assert.equal(safeOpen.structuredContent.capabilities.bash.mode, 'safe');
       const allowedSafe = await client.callTool({ name: 'bash', arguments: { workspace_id: workspaceId, command: 'npm test' } });
       assert.equal(allowedSafe.isError, undefined);
+      const allowedSafeBatch = await client.callTool({ name: 'bash', arguments: { workspace_id: workspaceId, commands: ['node --version', 'npm test'] } });
+      assert.equal(allowedSafeBatch.isError, undefined);
+      assert.equal(allowedSafeBatch.structuredContent.status, 'ok');
       const blockedSafe = await client.callTool({ name: 'bash', arguments: { workspace_id: workspaceId, command: 'echo hi && pwd' } });
       assert.equal(blockedSafe.isError, true);
+      const blockedSafeBatch = await client.callTool({ name: 'bash', arguments: { workspace_id: workspaceId, commands: ['node --version', 'echo hi && pwd'] } });
+      assert.equal(blockedSafeBatch.isError, true);
 
       // 3. Switch to full without restart
       writeRuntimeBashPolicy(policyPath, 'full');
@@ -99,6 +104,14 @@ test('bash-policy switches off -> safe -> full -> off without restarting backend
       const allowedFull = await client.callTool({ name: 'bash', arguments: { workspace_id: workspaceId, command: 'echo hi && pwd' } });
       assert.equal(allowedFull.isError, undefined);
       assert.match(allowedFull.content[0].text, /hi/);
+      const allowedFullBatch = await client.callTool({
+        name: 'bash',
+        arguments: { workspace_id: workspaceId, commands: ['echo batch-1 && echo batch-2', 'printf done'] }
+      });
+      assert.equal(allowedFullBatch.isError, undefined);
+      assert.equal(allowedFullBatch.structuredContent.status, 'ok');
+      assert.match(allowedFullBatch.structuredContent.results[0].stdout, /batch-2/);
+      assert.equal(allowedFullBatch.structuredContent.results[1].stdout, 'done');
 
       // 4. Switch back to off
       writeRuntimeBashPolicy(policyPath, 'off');

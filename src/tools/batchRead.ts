@@ -14,14 +14,14 @@ const MAX_SCAN_BYTES = 8 * 1024 * 1024;
 const MAX_RESULT_BYTES = 512 * 1024;
 
 type LineRange = z.infer<typeof readRanges>[number];
-const batchFile = z.strictObject({
+export const batchReadFile = z.strictObject({
   path: z.string().min(1).max(512).describe("Workspace-relative file path, up to 512 UTF-8 bytes."),
   ...readViewFields,
   ranges: readRanges
     .describe("Inclusive line ranges from one file snapshot. Use instead of start_line and end_line.").optional()
 });
-type BatchFile = z.infer<typeof batchFile>;
-export const batchReadFiles = z.array(batchFile).min(1).max(MAX_BATCH_FILES).describe(
+export type BatchFile = z.infer<typeof batchReadFile>;
+export const batchReadFiles = z.array(batchReadFile).min(1).max(MAX_BATCH_FILES).describe(
   'Put distinct paths in one array. Select a view on each entry or use ranges for multiple intervals. Up to 32 ranges across the request, counting each item without ranges as one.'
 );
 

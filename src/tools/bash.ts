@@ -1,6 +1,6 @@
 import { StringDecoder } from "node:string_decoder";
 import { z } from "zod";
-import { GEMINI_SAFE_BASH_COMMAND_NAMES, isExpandedGeminiBash, isMacSharedWorkspaceBash, runBash, validateBashBatch, type BashResult } from "../bashOps.js";
+import { GEMINI_SAFE_BASH_COMMAND_NAMES, isExpandedGeminiBash, runBash, validateBashBatch, type BashResult } from "../bashOps.js";
 import { MAX_BASH_TIMEOUT_MS, type WorkspaceConfig } from "../config.js";
 import { WorkspaceError, type PathGuard, type Workspace } from "../guard.js";
 import { pathRedactions, redactPathsDeep, redactPathsInText, type PathRedactions } from "../pathLabels.js";
@@ -103,7 +103,10 @@ async function bashBatchResult(
   const timeoutMs = options.timeoutMs ?? Math.min(30_000, config.maxBashTimeoutMs);
   const batch = { deadline: start + timeoutMs, remainingOutputBytes: config.maxOutputBytes, directory };
   const paths = expandedBashPaths(config, workspace);
-  let previewBytes = Math.min(config.maxOutputBytes, GEMINI_WORKSPACE_PREVIEW_BYTES);
+  const maxPreviewBytes = config.bashTranscript === "full"
+    ? config.maxOutputBytes
+    : Math.min(config.maxOutputBytes, GEMINI_WORKSPACE_PREVIEW_BYTES);
+  let previewBytes = maxPreviewBytes;
   const results: BashBatchEntry[] = [];
   let stopped = false;
   const preview = (value: string) => {
@@ -157,8 +160,8 @@ async function bashBatchResult(
     if (entry.reason) lines.push(`Reason: ${entry.reason}`);
     if (entry.cleanup_unconfirmed) lines.push("Process tree cleanup could not be confirmed.");
     if (showOutput) {
-      if (entry.stdout) lines.push("### stdout", diagnosticOutput(entry.stdout, GEMINI_WORKSPACE_PREVIEW_BYTES, []));
-      if (entry.stderr) lines.push("### stderr", diagnosticOutput(entry.stderr, GEMINI_WORKSPACE_PREVIEW_BYTES, []));
+      if (entry.stdout) lines.push("### stdout", diagnosticOutput(entry.stdout, maxPreviewBytes, []));
+      if (entry.stderr) lines.push("### stderr", diagnosticOutput(entry.stderr, maxPreviewBytes, []));
       if (entry.truncated) lines.push("[Output preview truncated.]");
     }
   }
@@ -171,7 +174,10 @@ export function registerBashTool(
 ): void {
   const expanded = isExpandedGeminiBash(config);
   const diagnostics = config.geminiProfile && !expanded;
-  const acceptsBatch = isMacSharedWorkspaceBash(config);
+  const fullBash = expanded && config.geminiBashScope === "full";
+  const acceptsBatch = expanded;
+  const maxBatchCommands = 8;
+  const maxBatchCommandChars = fullBash ? 16_384 : 1024;
   const command = z.string().min(1).max(16_384).describe("Command to run.");
   const scopedFull = Boolean(config.geminiBashFullRoots?.length);
   register("bash",
@@ -179,19 +185,21 @@ export function registerBashTool(
       title: "Bash",
       description: diagnostics
         ? `Run one of these fixed workspace diagnostics: ${GEMINI_SAFE_BASH_COMMAND_NAMES.join(", ")}. Use cwd to select a directory relative to the registered workspace. Use tree to list files.`
-        : expanded && config.geminiBashScope === "full"
-        ? "Run a host shell command in an operator-approved writable workspace. Specify the workspace ID and a workspace-relative cwd."
+        : fullBash
+        ? `Run host shell commands in an operator-approved writable workspace. Provide either one command (command) or 1 to ${maxBatchCommands} ordered commands (commands) sharing one cwd and execution timeout; a batch stops after the first failure.`
         : scopedFull
-        ? `Check the Bash mode in list_workspaces. Use command for one host shell command in a full workspace, or an allowlisted check in a safe workspace.${acceptsBatch ? " Use commands for a batch of up to four allowlisted checks." : ""}`
+        ? `Check the Bash mode in list_workspaces. Use command for one host shell command in a full workspace, or an allowlisted check in a safe workspace. Use commands for a batch of up to ${maxBatchCommands} allowlisted checks.`
         : acceptsBatch
-        ? "Run allowlisted checks in an operator-approved writable workspace. Provide either one command (command) or one to four commands in order (commands). A batch shares one execution timeout and stops after the first failure."
+        ? `Run allowlisted checks in an operator-approved writable workspace. Provide either one command (command) or 1 to ${maxBatchCommands} commands in order (commands). A batch shares one execution timeout and stops after the first failure.`
         : "Run an allowlisted build, test, or visual QA command in an operator-approved writable workspace. Run each command separately.",
       inputSchema: {
         workspace_id: z.string().min(1).describe("Explicit workspace ID from list_workspaces."),
         ...(acceptsBatch ? {
           command: command.optional(),
-          commands: z.array(z.string().min(1).max(1024)).min(1).max(4).optional()
-            .describe("Ordered allowlisted commands sharing one cwd and execution timeout. Use in place of command.")
+          commands: z.array(z.string().min(1).max(maxBatchCommandChars)).min(1).max(maxBatchCommands).optional()
+            .describe(fullBash
+              ? "Ordered host shell commands sharing one cwd and execution timeout (stops after first failure). Use in place of command."
+              : "Ordered allowlisted commands sharing one cwd and execution timeout (stops after first failure). Use in place of command.")
         } : { command }),
         cwd: z.string().optional().describe("Working directory relative to workspace root. Default: ."),
         timeout_ms: z

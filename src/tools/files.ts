@@ -1,9 +1,7 @@
-import fsp from "node:fs/promises";
 import { z } from "zod";
 import { invalidateWorkspaceAnalysis } from "../analysis/index.js";
 import { checkpointConfigurations, effectiveGeminiFileTools, type WorkspaceConfig } from "../config.js";
 import { applyGeminiEdits, applyGeminiPatch } from "../extensions/geminiPatch.js";
-import { writeTextFile } from "../fsOps.js";
 import { WorkspaceError, isSubpath, type Workspace } from "../guard.js";
 import { pathRedactions, redactPathsInText } from "../pathLabels.js";
 import { DEFAULT_PREVIEW_BYTES, prepareTextPreviewSnapshot } from "../readPreview.js";
@@ -106,45 +104,6 @@ export function registerFileMutationTools(
   register: RegisterTool, { config, guard, workspaces }: WorkspaceToolContext,
   { mutationWorkspaceId, checkpointStore }: { mutationWorkspaceId: WorkspaceIdSchema; checkpointStore?: CheckpointJournal }
 ): void {
-  const readDigest = z.string().regex(/^[a-f0-9]{64}$/i);
-  register("write",
-    {
-      title: "Write File",
-      description: "Create a file and any needed parent directories with overwrite=false, or replace an entire file when requested, using its SHA-256 from read. Use apply_patch for partial changes, including changes spanning several files.",
-      inputSchema: {
-        workspace_id: mutationWorkspaceId,
-        path: z.string().min(1).max(4096).describe("File path relative to workspace root."),
-        content: z.string().max(config.maxWriteBytes).describe("Complete file contents to write."),
-        create_dirs: z.boolean().optional().describe("Create parent directories if missing. Default: true."),
-        overwrite: z.boolean().optional().describe("Allow overwriting existing files. Default: true."),
-        expected_sha256: readDigest.optional().describe("For an existing file, read it first and pass its SHA-256 here. Omit when creating a new file.")
-      },
-      annotations: LOCAL_WRITE_ANNOTATIONS
-    },
-    async (args) => {
-      const workspace = workspaces.getWorkspace(args.workspace_id);
-      const resolved = guard.resolve(workspace, args.path, { forWrite: true });
-      assertWriteToolAllowed(config, resolved.relPath, workspace, checkpointStore);
-      if (!args.expected_sha256 && await fsp.stat(resolved.absPath).then(() => true).catch(() => false)) {
-        throw new WorkspaceError("Overwriting an existing file requires expected_sha256 from read.");
-      }
-      const result = await writeTextFile(config, guard, workspace, args.path, String(args.content ?? ""), {
-        createDirs: args.create_dirs !== false,
-        overwrite: args.overwrite !== false && args.expected_sha256 !== undefined,
-        expectedSha256: args.expected_sha256,
-        journal: checkpointStore
-      });
-      if (result.diff.changed) invalidateWorkspaceAnalysis(workspace.id);
-      const text = `# Write File\n\nPath: ${result.path}\nExisted before: ${result.existed}\nBytes: ${result.bytes}\nSHA-256: ${result.sha256}\n${mutationDiffStats(result.diff)}${result.diff.diff ? diffBlock(result.diff.diff) : ""}`;
-      return textResult(text, {
-        workspace_id: workspace.id, root: workspace.root, path: result.path,
-        existed: result.existed, bytes: result.bytes, sha256: result.sha256,
-        ...mutationDiffFields(result.diff),
-        ...(result.checkpointId ? { checkpoint_id: result.checkpointId } : {})
-      });
-    }
-  );
-
   const editFields = {
     start_line: z.int().min(1).optional().describe("Match from this 1-based line. In ordered edits, count after earlier replacements."),
     end_line: z.int().min(1).optional().describe("Last eligible line, inclusive. Set both bounds to the same line to target one occurrence."),
@@ -158,7 +117,7 @@ export function registerFileMutationTools(
   register("apply_patch",
     {
       title: "Apply Patch",
-      description: "For partial changes to existing files, submit one changes array for the entire related change. Include each path once, its full-file SHA-256 from read, and its ordered replacements. For a prepared unified diff use patch and expected_sha256_by_path instead.",
+      description: "Create new files, replace full files, or apply partial edits atomically across 1 to 32 files in one changes array. For each path, pass expected_sha256: null with content to create a new file (creates missing parent directories), or pass the full-file SHA-256 from read with either content (full replacement) or edits (ordered partial replacements). For a prepared unified diff use patch and expected_sha256_by_path instead.",
       inputSchema: {
         workspace_id: mutationWorkspaceId,
         patch: z.string().optional().describe("Unified diff patch to apply. File paths must stay inside the workspace and avoid blocked paths."),
@@ -166,9 +125,13 @@ export function registerFileMutationTools(
           .optional().describe("Required with patch. Map every affected workspace-relative path to its current SHA-256 or null for an absent file."),
         changes: z.array(z.object({
           path: z.string().min(1),
-          expected_sha256: z.string().regex(/^[a-f0-9]{64}$/),
-          edits: editList
-        })).min(1).max(32).optional().describe('Shape: [{"path":"<path from read>","expected_sha256":"<sha256 for that path>","edits":[{"old_text":"<exact source>","new_text":"<replacement>"}]}]. Group all replacements for each path in its edits array.')
+          expected_sha256: z.string().regex(/^[a-f0-9]{64}$/).nullable()
+            .describe("Current full-file SHA-256 from read for existing files, or null to create a new file."),
+          edits: editList.optional()
+            .describe("Ordered partial replacements for an existing file. Use instead of content; requires a non-null expected_sha256."),
+          content: z.string().max(config.maxWriteBytes).optional()
+            .describe("Complete UTF-8 file contents to create a new file (expected_sha256: null) or replace an existing file (expected_sha256 from read). Use instead of edits.")
+        })).min(1).max(32).optional().describe('Mix file creations (expected_sha256: null + content), full replacements (expected_sha256 + content), and partial edits (expected_sha256 + edits) in one atomic batch. Group all replacements for each path into one entry.')
       },
       annotations: LOCAL_WRITE_ANNOTATIONS
     },

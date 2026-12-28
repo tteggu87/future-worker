@@ -1,7 +1,7 @@
 ---
 status: Active
 source_of_truth: No
-last_updated: 2026-12-28
+last_updated: 2026-12-29
 superseded_by: N/A
 ---
 
@@ -22,6 +22,8 @@ Use codegraph, LSP, AST-aware search, or targeted `rg` results as evidence.
 | `src/bashOps.ts:runBash` | Executes bounded workspace Bash commands/batches, enforces timeouts/output budgets, and re-exports policy/env helpers. | `src/tools/bash.ts` | `assertSafeCommand`, `assertBashSession`, `resolveBashInvocation`, `resolveExpandedWindowsBash`, `makeRestrictedBashEnv`, `decodeBashOutput`, `terminateProcessTree` | high |
 | `src/analysis/classify.ts:isManifestFile` | Recognizes project manifests using the project-type mapping. | `classifyFileRole`, `rankImportantFiles` | `manifestProjectType` | medium |
 | `src/analysis/rank.ts:rankImportantFiles` | Ranks configuration and important documentation, prioritizing diversity in the first ten positions and filling unused positions from overflow. | `inspectWorkspace`, `projectAnalysis` | `isManifestFile`, `inDegreeByPath` | medium |
+| `src/extensions/geminiPatch.ts:applyGeminiEdits` | Applies mixed atomic file creations (`expected_sha256: null` + `content`), full replacements (`content`), and partial `edits` across up to 32 files under one checkpoint. | `src/tools/files.ts:registerFileMutationTools` | `guardedPath`, `withFileWriteLocks`, `applyTextEdits`, `findSecretMatch`, `finishPatch` | high |
+| `src/tools/workspace.ts:registerWorkspaceTools` | Registers `list_workspaces`, compound `open_workspace` (`include_inspect`/`include_git_log`/`read_files`), `inspect_workspace`, `tree`, multi-query `search` (`queries[]`/`include_sha256`), and `load_skill`. | `createFutureWorkerServer` | `runWorkspaceInspection`, `readBatchToolResult`, `collectMatchedFileDigests`, `searchWorkspace` | high |
 | `src/searchOps.ts:searchWorkspace` | Executes lexical search (via guarded ripgrep for shared-Gemini regex) and attaches optional structured analysis with explicit status. | `registerWorkspaceTools` | `withGuardedRipgrep`, `searchWorkspaceStructured` | high |
 
 ## Cross-Cutting Dependencies

@@ -39,8 +39,9 @@ function includeDirectPatchReceipts(config: WorkspaceConfig): boolean {
 
 export interface GeminiTextChange {
   path: string;
-  expected_sha256: string;
-  edits: readonly TextEdit[];
+  expected_sha256: string | null;
+  edits?: readonly TextEdit[];
+  content?: string;
 }
 
 type GeminiReviewChange = { path: string; before_sha256: string; unified_diff: string };
@@ -387,18 +388,42 @@ export async function applyGeminiEdits(
   let hunks = 0;
   for (const target of targets) {
     if (!target || typeof target.path !== "string" || !target.path ||
-        typeof target.expected_sha256 !== "string" || !/^[a-f0-9]{64}$/.test(target.expected_sha256)) {
-      throw new WorkspaceError("Provide a canonical path and the current SHA-256 for each existing file.");
+        (target.expected_sha256 !== null &&
+          (typeof target.expected_sha256 !== "string" || !/^[a-f0-9]{64}$/.test(target.expected_sha256)))) {
+      throw new WorkspaceError("Provide a canonical path and either the current SHA-256 or null for each target.");
     }
-    inputRemaining -= Buffer.byteLength(target.path) + target.expected_sha256.length;
-    inputRemaining -= validateTextEdits(target.edits, inputRemaining);
-    hunks += target.edits.length;
-    if (hunks > MAX_STRUCTURED_HUNKS) throw new WorkspaceError(`A structured patch supports at most ${MAX_STRUCTURED_HUNKS} edits.`);
+    const hasEdits = target.edits !== undefined;
+    const hasContent = target.content !== undefined;
+    if (hasEdits === hasContent) {
+      throw new WorkspaceError("Each change must provide either edits or content, not both.");
+    }
+    if (hasEdits) {
+      if (target.expected_sha256 === null) {
+        throw new WorkspaceError("Partial edits require a non-null expected_sha256 from read.");
+      }
+      inputRemaining -= Buffer.byteLength(target.path) + target.expected_sha256.length;
+      inputRemaining -= validateTextEdits(target.edits!, inputRemaining);
+      hunks += target.edits!.length;
+      if (hunks > MAX_STRUCTURED_HUNKS) throw new WorkspaceError(`A structured patch supports at most ${MAX_STRUCTURED_HUNKS} edits.`);
+    } else {
+      if (typeof target.content !== "string" || target.content.includes("\0")) {
+        throw new WorkspaceError("Patches support UTF-8 text only.");
+      }
+      const contentBytes = Buffer.byteLength(target.content, "utf8");
+      if (contentBytes > config.maxWriteBytes) {
+        throw new WorkspaceError(`File exceeds write limit of ${config.maxWriteBytes} bytes.`);
+      }
+      inputRemaining -= Buffer.byteLength(target.path) + (target.expected_sha256?.length ?? 4) + contentBytes;
+      if (inputRemaining < 0) throw new WorkspaceError("Patch exceeds the maximum write size.");
+    }
   }
   assertUniquePaths(targets.map(target => target.path));
+  const hasCreates = targets.some(target => target.expected_sha256 === null);
 
   try {
-    const absolute = await Promise.all(targets.map(target => guardedPath(guard, workspace, target.path)));
+    const absolute = await Promise.all(
+      targets.map(target => guardedPath(guard, workspace, target.path, target.expected_sha256 === null))
+    );
     return await withFileWriteLocks(absolute, async () => {
       const changes: Change[] = [];
       const identities = new Set<string>();
@@ -410,11 +435,36 @@ export async function applyGeminiEdits(
       let diff = "";
       let previewTruncated = false;
       let statsIncomplete = false;
+      const appendPreview = (original: string, updated: string, relative: string) => {
+        const remaining = Math.max(0, MAX_DIFF_PREVIEW - diff.length);
+        const preview = makeUnifiedDiff(original, updated, relative, remaining);
+        additions += preview.additions;
+        deletions += preview.deletions;
+        statsIncomplete ||= preview.statsIncomplete === true;
+        const separator = diff && preview.diff ? "\n" : "";
+        previewTruncated ||= preview.previewTruncated === true || separator.length + preview.diff.length > remaining;
+        diff += (separator + preview.diff).slice(0, remaining);
+      };
       for (const [index, target] of targets.entries()) {
-        const { path: relative, expected_sha256: expectedSha, edits } = target;
-        const filename = await guardedPath(guard, workspace, relative);
+        const { path: relative, expected_sha256: expectedSha, edits, content } = target;
+        const isCreate = expectedSha === null;
+        const filename = await guardedPath(guard, workspace, relative, isCreate);
         if (filename !== absolute[index]) throw new WorkspaceError("A patch target changed before acquiring its lock.");
-        const before = await readImage(filename, Math.min(beforeRemaining, fileLimit), relative);
+        const before = await readImage(filename, Math.min(beforeRemaining, isCreate ? config.maxWriteBytes : fileLimit), relative);
+        if (isCreate) {
+          if (before) {
+            throw new WorkspaceError(`Patch precondition failed for ${relative}. File already exists.`);
+          }
+          const nextText = content!;
+          const secretMatch = findSecretMatch(nextText);
+          if (secretMatch) throw new WorkspaceError(secretBlockedMessage(relative, secretMatch));
+          const data = Buffer.from(nextText, "utf8");
+          if (data.length > afterRemaining) throw new WorkspaceError("Patch exceeds the maximum write size.");
+          afterRemaining -= data.length;
+          changes.push({ relative, before: undefined, after: { data, stat: { mode: 0o644 } } });
+          if (nextText.length > 0) appendPreview("", nextText, relative);
+          continue;
+        }
         if (!before || createHash("sha256").update(before.data).digest("hex") !== expectedSha) {
           throw new WorkspaceError(`Patch precondition failed for ${relative}. Read the existing file again.`);
         }
@@ -424,28 +474,22 @@ export async function applyGeminiEdits(
         beforeRemaining -= before.data.length;
 
         const original = decode(before.data);
-        const { text } = applyTextEdits(original, edits, relative, Math.min(afterRemaining, fileLimit, before.data.length + config.maxWriteBytes));
-        const secretMatch = findSecretMatch(text);
+        const nextText = edits !== undefined
+          ? applyTextEdits(original, edits, relative, Math.min(afterRemaining, fileLimit, before.data.length + config.maxWriteBytes)).text
+          : content!;
+        const secretMatch = findSecretMatch(nextText);
         if (secretMatch) throw new WorkspaceError(secretBlockedMessage(relative, secretMatch));
-        const after = { data: Buffer.from(text), stat: before.stat };
-        afterRemaining -= after.data.length;
-        changes.push({ relative, before, after });
-        if (original !== text) {
-          const remaining = Math.max(0, MAX_DIFF_PREVIEW - diff.length);
-          const preview = makeUnifiedDiff(original, text, relative, remaining);
-          additions += preview.additions;
-          deletions += preview.deletions;
-          statsIncomplete ||= preview.statsIncomplete === true;
-          const separator = diff && preview.diff ? "\n" : "";
-          previewTruncated ||= preview.previewTruncated === true || separator.length + preview.diff.length > remaining;
-          diff += (separator + preview.diff).slice(0, remaining);
-        }
+        const data = Buffer.from(nextText, "utf8");
+        if (data.length > afterRemaining) throw new WorkspaceError("Patch exceeds the maximum write size.");
+        afterRemaining -= data.length;
+        changes.push({ relative, before, after: { data, stat: before.stat } });
+        if (original !== nextText) appendPreview(original, nextText, relative);
       }
       return finishPatch(guard, workspace, changes, journal, {
         diff, additions, deletions,
         ...(statsIncomplete ? { statsIncomplete: true } : {}),
         ...(previewTruncated ? { previewTruncated: true } : {})
-      }, { includeReceipts: includeDirectPatchReceipts(config) });
+      }, { createParents: hasCreates, includeReceipts: includeDirectPatchReceipts(config) });
     });
   } catch (error) {
     if (error instanceof WorkspaceError) throw error;

@@ -1,7 +1,7 @@
 ---
 status: Active
 source_of_truth: Yes
-last_updated: 2026-12-28
+last_updated: 2026-12-29
 superseded_by: N/A
 ---
 
@@ -37,6 +37,12 @@ superseded_by: N/A
   - Path-free diagnostics distinguish relative overrides, workspace-contained paths, untrusted permissions, and missing binaries.
 - **Bash module split & status behavior (`src/bashPolicy.ts`, `src/bashEnv.ts`, `src/bashOps.ts`)**:
   - `bashRuntimeStatus` probes general Bash availability via `resolveBashInvocation`; expanded Windows Bash execution (`runBash`) separately requires native Git Bash via `resolveExpandedWindowsBash` and rejects WSL.
+- **Turn-efficient batch tool surface (`src/tools/files.ts`, `src/tools/workspace.ts`, `src/tools/bash.ts`, `src/tools/debate.ts`)**:
+  - Standalone `write` is retired in favor of unified atomic `apply_patch` (`changes[]` mixes file creation with `expected_sha256: null` + `content`, full replacement with `expected_sha256` + `content`, and partial edits with `expected_sha256` + `edits` across up to 32 files under one checkpoint).
+  - `open_workspace` supports one-shot compound bootstrap via `include_inspect` (`summary`/`full`), `include_git_status`, `include_git_log` (`1..10`), and `read_files` (up to 16 files).
+  - `search` supports multi-query batches (`queries[]`, 1..5 queries) and optional `include_sha256: true` (full-file SHA-256 and line endings for up to 8 matched files).
+  - `bash` supports ordered `commands[]` batches (up to 8 commands, stopping on first failure) in both Safe Bash and Full Bash modes.
+  - `codex_debate` / `get_codex_debate` raise `wait_ms` up to `45_000` ms (`CODEX_DEBATE_WAIT_MAX_MS`, `GEMINI_MAX_WAIT_MS = 45_000`) to cut polling turns while staying within the gateway request timeout.
 - Published skills are loaded via `--skills-dir` and/or `--skills-config` in `src/extensions/skillsCatalog.ts` with hot-reload signature caching, secret scanning (`src/redact.ts`), and path segment validation (`SAFE_SEGMENT` permits leading `_` such as `_meta`).
 - Protected file mutations record rollback checkpoints when `--checkpoint-dir` is enabled. The read-only `status` tool exposes the kinds supported by the enabled checkpoint, Visual QA, VM job, and Codex task backends. Existing read actions remain available for compatibility.
 

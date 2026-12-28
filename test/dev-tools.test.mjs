@@ -318,15 +318,18 @@ test('inspect_workspace summary mode, late import resolution, prioritized git di
     assert.match(explicitLockDiff.content[0].text, /"version":"1\.0\.0"/);
     assert.equal(explicitLockDiff.content[0].text.includes('Deferred low-priority diff previews'), false);
 
-    // 4. write secret-guard reports (path:line, rule) without leaking the secret value
+    // 4. apply_patch secret-guard reports (path:line, rule) without leaking the secret value
     const fakeSecret = ['sk', 'writetest1234567890'].join('-');
-    const blockedWrite = await call(client, 'write', {
+    const blockedWrite = await call(client, 'apply_patch', {
       workspace_id,
-      path: 'src/secret-check.ts',
-      content: `const safe = 1;\nconst leak = "${fakeSecret}";\n`
+      changes: [{
+        path: 'src/secret-check.ts',
+        expected_sha256: null,
+        content: `const safe = 1;\nconst leak = "${fakeSecret}";\n`
+      }]
     });
     assert.equal(blockedWrite.isError, true);
-    assert.match(blockedWrite.content[0].text, /Secret-looking content is blocked from write \(src\/secret-check\.ts:2, rule: openai_key\)/);
+    assert.match(blockedWrite.content[0].text, /Secret-looking patched content is blocked \(src\/secret-check\.ts:2, rule: openai_key\)/);
     assert.equal(blockedWrite.content[0].text.includes(fakeSecret), false);
 
     // 5. Relationship-only request must not poison the full-mode cache (P0 regression)
@@ -635,5 +638,76 @@ test('disabled structured search reports its status and retains lexical matches'
     assert.ok(structured.content[0].text.startsWith(`${lexical.content[0].text}\n\nAnalysis — symbol (disabled`));
     assert.equal(structured.content[0].text.split('Warning — ').length - 1, 1);
     assert.match(structured.content[0].text, /Warning — Repository analysis is disabled by configuration/);
+  }, { inMemory: true });
+});
+
+test('open_workspace compound context and search multi-query + include_sha256 support one-shot exploration and patching', async () => {
+  await withServer({ write: true }, async ({ client, root }) => {
+    await writeFile(join(root, 'AGENTS.md'), '# Agent Guide\nKeep edits atomic.\n');
+    const workspace_id = (await call(client, 'list_workspaces')).structuredContent.available_roots[0].workspace_id;
+
+    // 1. open_workspace bundles AGENTS.md, git status/log, summary inspect, and read_files in one call.
+    const opened = await call(client, 'open_workspace', {
+      workspace_id,
+      include_agents: true,
+      include_git_status: true,
+      include_git_log: 3,
+      include_inspect: 'summary',
+      read_files: ['package.json', { path: 'src/math.ts', mode: 'outline' }]
+    });
+    assert.equal(opened.isError, undefined, opened.content[0].text);
+    assert.match(opened.content[0].text, /## Workspace instructions \(AGENTS\.md\)/);
+    assert.match(opened.content[0].text, /## Git status/);
+    assert.match(opened.content[0].text, /## Git log/);
+    assert.match(opened.content[0].text, /## Workspace Analysis/);
+    assert.match(opened.content[0].text, /## Read files/);
+    assert.equal(opened.structuredContent.agents_text.includes('Keep edits atomic.'), true);
+    assert.equal(opened.structuredContent.git_log.available, true);
+    assert.ok(opened.structuredContent.git_log.commits.length >= 1);
+    assert.equal(opened.structuredContent.inspect.scope, undefined);
+    assert.equal(opened.structuredContent.inspect.path, '.');
+    assert.ok(opened.structuredContent.inspect.important_files.includes('AGENTS.md'));
+    assert.equal(opened.structuredContent.read_files.files.length, 2);
+    assert.equal(opened.structuredContent.read_files.files[0].path, 'package.json');
+    assert.equal(opened.structuredContent.read_files.files[0].status, 'ok');
+    assert.equal(opened.structuredContent.read_files.files[1].path, 'src/math.ts');
+    assert.equal(opened.structuredContent.read_files.files[1].status, 'ok');
+    assert.match(opened.structuredContent.read_files.files[1].sha256, /^[a-f0-9]{64}$/);
+
+    // 2. search supports multi-query batch + include_sha256 and feeds directly into apply_patch without an extra read.
+    const multi = await call(client, 'search', {
+      workspace_id,
+      queries: ['export function add', 'export const total'],
+      include_sha256: true
+    });
+    assert.equal(multi.isError, undefined, multi.content[0].text);
+    assert.equal(multi.structuredContent.queries.length, 2);
+    assert.ok(multi.structuredContent.queries[0].matches.some(m => m.path === 'src/math.ts'));
+    assert.ok(multi.structuredContent.queries[1].matches.some(m => m.path === 'src/index.ts'));
+    assert.match(multi.structuredContent.file_sha256['src/math.ts'], /^[a-f0-9]{64}$/);
+    assert.match(multi.structuredContent.file_sha256['src/index.ts'], /^[a-f0-9]{64}$/);
+    assert.match(multi.content[0].text, /## Query 1: export function add/);
+    assert.match(multi.content[0].text, /## Query 2: export const total/);
+    assert.match(multi.content[0].text, /## File SHA-256/);
+
+    // Direct apply_patch using the SHA-256 returned by search.
+    const directPatch = await call(client, 'apply_patch', {
+      workspace_id,
+      changes: [{
+        path: 'src/math.ts',
+        expected_sha256: multi.structuredContent.file_sha256['src/math.ts'],
+        edits: [{ old_text: 'return a + b;', new_text: 'return (a + b);' }]
+      }]
+    });
+    assert.equal(directPatch.isError, undefined, directPatch.content[0].text);
+    assert.equal(directPatch.structuredContent.files[0].status, 'updated');
+
+    // 3. Invalid search selector combinations are rejected cleanly.
+    const both = await call(client, 'search', { workspace_id, query: 'add', queries: ['add'] });
+    assert.equal(both.isError, true);
+    const neither = await call(client, 'search', { workspace_id });
+    assert.equal(neither.isError, true);
+    const symbolAndQueries = await call(client, 'search', { workspace_id, symbol: 'add', queries: ['add'] });
+    assert.equal(symbolAndQueries.isError, true);
   }, { inMemory: true });
 });

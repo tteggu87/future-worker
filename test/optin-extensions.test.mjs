@@ -143,11 +143,17 @@ test('Phase 4 extensions remain strictly opt-in and register cleanly when config
           assert.equal(names.has(expected), true, `Expected ${expected} to be registered`);
         }
 
+        assert.equal(names.has('write'), false);
         assert.equal(names.has('checkpoint_list'), false);
         assert.equal(names.has('get_latest_visual_qa'), false);
+        const debateTool = tools.find(t => t.name === 'codex_debate');
+        const getDebateTool = tools.find(t => t.name === 'get_codex_debate');
+        assert.equal(debateTool.inputSchema.properties.wait_ms.maximum, 45_000);
+        assert.equal(getDebateTool.inputSchema.properties.wait_ms.maximum, 45_000);
         const statusTool = tools.find(t => t.name === 'status');
         assert.deepEqual(statusTool.inputSchema.properties.kind.enum,
           ['visual_qa_latest', 'visual_qa_presets', 'jobs', 'job']);
+        assert.equal(statusTool.inputSchema.properties.wait_ms.maximum, 25_000);
 
         const opened = await conn.client.callTool({ name: 'open_workspace', arguments: {} });
         assert.equal(opened.isError, undefined);

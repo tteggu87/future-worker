@@ -134,8 +134,9 @@ export function createFutureWorkerServer(options: ServerOptions): McpServer {
 
   const server = new McpServer({ name: "Future Worker", version: metadata.version }, {
     instructions: [
-      "Use list_workspaces to find available workspace IDs and permissions. Use open_workspace, tree, search, inspect_workspace, and git to explore.",
-      "Use read with path or files. Large previews sample head, middle and tail. Focus with around_line, ranges or mode (lines, outline, overview, head, middle, tail). For edits, pass the full-file SHA-256 from read to write or apply_patch.",
+      "Use list_workspaces to find available workspace IDs and permissions. Use open_workspace (optionally with include_inspect, include_git_status, include_git_log, and read_files) to gather repository context in one call, and tree, search (supports queries[] and include_sha256), inspect_workspace, and git to explore.",
+      "Use read with path or files. Large previews sample head, middle and tail. Focus with around_line, ranges or mode (lines, outline, overview, head, middle, tail). Use apply_patch with changes for file creation (expected_sha256: null + content), full replacement (expected_sha256 + content), or partial edits (expected_sha256 + edits) across up to 32 files in one atomic call.",
+      "When bash is enabled, pass commands (up to 8 ordered commands) to run build, test, and verification steps in one call.",
       "If status is available, use its supported kinds for read-only lookup: checkpoints, visual_qa_latest, visual_qa_presets, jobs, and job.",
       "Use checkpoint with action='restore' (dry_run first) to roll back protected writes, visual_qa with action='run' and a preset to capture and publish screenshots to Google Drive, and workspace_job with action='cancel' to cancel background jobs."
     ].join(" ")

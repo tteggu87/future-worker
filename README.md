@@ -38,10 +38,10 @@
 
 | 영역 | 주요 도구 및 기능 |
 | --- | --- |
-| **다중 워크스페이스 & 탐색** | `list_workspaces`, `open_workspace`, `tree`, ripgrep 기반 구조화 `search`(`auto`/`text`/`symbol`/`references`/`impact`), 저장소 구조·심볼·의존성 맵 `inspect_workspace` |
-| **정밀 읽기 & 원자적 편집** | 배치·`outline` 모드 `read`, SHA-256 사전 검증 기반 `write` / 다중 파일 `apply_patch`, 민감 정보 자동 마스킹 |
+| **다중 워크스페이스 & 탐색** | `list_workspaces`, 복합 부트스트랩 `open_workspace`(`include_inspect`·`include_git_status`·`include_git_log`·`read_files`), `tree`, ripgrep 다중 쿼리(`queries[]`)·`include_sha256`·구조화 `search`(`auto`/`text`/`symbol`/`references`/`impact`), 저장소 구조·심볼·의존성 맵 `inspect_workspace` |
+| **정밀 읽기 & 원자적 편집** | 배치·`outline` 모드 `read`, 단일 원자 배치 `apply_patch`(최대 32개 파일 생성·전체 교체·부분 편집 통합, SHA-256 사전 검증), 민감 정보 자동 마스킹 |
 | **안전한 롤백 & Git** | 보호된 쓰기 이력 조회 `status`(`checkpoints`) 및 드라이런 복구 `checkpoint`(`restore`), 통합 `git`(`status`/`diff`/`log`/`impact`), 워크스페이스 스킬 `load_skill` |
-| **단계별 Bash 실행** | 허용된 빌드·테스트·린트·타입체크 명령만 실행하는 **Safe Bash**(`--bash-safe`, 배치 실행 지원)와 일반 셸 **Full Bash**(`--bash-full`) |
+| **단계별 Bash 실행** | 허용된 빌드·테스트·린트·타입체크 명령만 실행하는 **Safe Bash**(`--bash-safe`)와 일반 셸 **Full Bash**(`--bash-full`) — 두 모드 모두 최대 8개 명령 배치(`commands[]`) 지원 |
 | **Visual QA & Google Drive** | 캡처 실행 `visual_qa`(`run`), 읽기 전용 `status`(`visual_qa_presets`/`visual_qa_latest`/`jobs`/`job`), 작업 취소 `workspace_job`(`cancel`), Playwright `builtin-web`·`command` 어댑터, 콘솔·페이지 오류 및 가로 오버플로 검사, Drive의 전체 요약·변경 비교·개별 캡처 링크 |
 | **운영 & 선택형 확장** | Bearer 인증 `/healthz` + JSONL 진단 로그, 번들 스킬(`skills/visual-qa`, `skills/gemini-frontend-design`), 선택형 Codex Debate · Codex Tasks(+Git Publish) · 격리 VM 검증 |
 
@@ -68,7 +68,7 @@
 
 파일별 읽기 한도는 기본 8 MiB입니다. 서버 시작 전 `FUTURE_WORKER_MAX_READ_SCAN_BYTES`를 바이트 단위로 지정해 최대 32 MiB까지 조절할 수 있습니다. `files`는 합계 8 MiB까지 처리하므로 그보다 큰 파일은 `path`로 단독 요청하세요. 일반 텍스트 검색과 부분 편집도 같은 파일별 한도를 사용합니다.
 
-긴 줄에서 검색하면 일치한 부분 주변을 보여 줍니다. `read`의 `around_line`으로 주변 내용과 SHA-256을 확인하세요. 420번째 줄의 문구만 바꾸려면 `edit`에 경로 및 SHA와 함께 `{"start_line":420,"end_line":420,"old_text":"초안","new_text":"완료"}`를 전달합니다. `apply_patch.changes`의 파일별 `edits`도 같은 옵션을 지원합니다. 줄 번호는 앞선 변경을 반영한 뒤 계산합니다. 여러 줄을 추가하거나 지울 때는 아래쪽부터 편집하면 앞쪽 줄 번호가 유지됩니다.
+긴 줄에서 검색하면 일치한 부분 주변을 보여 줍니다. `read`의 `around_line`으로 주변 내용과 SHA-256을 확인하거나 `search`에 `include_sha256: true`를 전달하세요. 420번째 줄의 문구만 바꾸려면 `apply_patch.changes`의 해당 파일 항목에 경로·SHA와 함께 `{"start_line":420,"end_line":420,"old_text":"초안","new_text":"완료"}`를 전달합니다. 파일 생성(`expected_sha256: null` + `content`), 전체 교체(`expected_sha256` + `content`), 부분 편집(`expected_sha256` + `edits`)을 최대 32개 파일까지 한 번의 `apply_patch` 호출로 원자 적용할 수 있습니다. 줄 번호는 앞선 변경을 반영한 뒤 계산하므로 여러 줄을 추가하거나 지울 때는 아래쪽부터 편집하면 앞쪽 줄 번호가 유지됩니다.
 
 프로젝트 검색 총량, 전체 덮어쓰기와 편집 요청 크기 제한은 그대로 유지됩니다. 큰 변경은 첫 차이만 미리 보여 줄 수 있습니다. 체크포인트 저장 한도는 기본 50 MiB이며 대용량 복원 시 원본과 되돌리기 사본을 보관하기 위해 최대 66 MiB까지 사용합니다. 5 MiB를 넘는 체크포인트가 있으면 호환되는 버전을 유지하세요.
 
@@ -116,7 +116,7 @@ Future Worker는 최소 권한 원칙을 따릅니다. 처음 연결할 때는 `
 | 단계 | 모드 | 허용되는 작업 | CLI 플래그 |
 | :---: | --- | --- | --- |
 | **`1`** | **읽기 전용** *(기본값)* | 다중 워크스페이스 조회, 트리·검색·`inspect_workspace`, 배치/아웃라인 `read`, `git` 읽기, `load_skill` | *(기본)* |
-| **`2`** | **파일 편집** | `write` / `edit` / 다중 파일 `apply_patch`, 체크포인트 롤백 | `--write` |
+| **`2`** | **파일 편집** | 다중 파일 원자 `apply_patch`(생성·전체 교체·부분 편집), 체크포인트 롤백 | `--write` |
 | **`4`** | **편집 + Safe Bash** | `2`의 모든 기능 + 허용 목록(빌드·테스트·린트·타입체크 등)의 명령 실행 | `--write --bash-safe` |
 | **`3`** | **편집 + Full Bash** | `2`의 모든 기능 + 로컬 계정 권한으로 일반 셸 명령 및 스크립트 실행 | `--write --bash-full` |
 

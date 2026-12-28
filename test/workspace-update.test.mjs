@@ -129,7 +129,7 @@ test('a single OAuth grant follows explicit workspace updates and keeps per-proj
   const { a, b, local, serve } = f;
   let grant, idA, idB, checkpointA, checkpointB;
   const create = async (call, workspace_id, content) => {
-    const result = await call('write', { workspace_id, path: 'marker.txt', content, overwrite: false });
+    const result = await call('apply_patch', { workspace_id, changes: [{ path: 'marker.txt', expected_sha256: null, content }] });
     assert.ok(!result.isError, result.content[0].text);
     assert.ok(result.structuredContent.checkpoint_id);
     return result.structuredContent.checkpoint_id;
@@ -171,10 +171,10 @@ test('a single OAuth grant follows explicit workspace updates and keeps per-proj
     await checkHistory(call, idB, checkpointB);
     assert.match((await call('read', { workspace_id: idB, path: 'marker.txt' })).content[0].text, /beta marker/);
     // Requests composed when alpha was the sole project must not silently target beta.
-    assert.equal((await call('write', { path: 'forbidden.txt', content: 'x', overwrite: false })).isError, true);
+    assert.equal((await call('apply_patch', { changes: [{ path: 'forbidden.txt', expected_sha256: null, content: 'x' }] })).isError, true);
     const removed = { workspace_id: idA };
     assert.equal((await call('read', { ...removed, path: 'marker.txt' })).isError, true);
-    assert.equal((await call('write', { ...removed, path: 'forbidden.txt', content: 'x', overwrite: false })).isError, true);
+    assert.equal((await call('apply_patch', { ...removed, changes: [{ path: 'forbidden.txt', expected_sha256: null, content: 'x' }] })).isError, true);
     assert.equal((await call('checkpoint', { ...removed, action: 'list' })).isError, true);
     assert.equal((await call('open_workspace', { root: a })).isError, true);
   };

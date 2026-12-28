@@ -12,6 +12,13 @@ This page preserves working context; it is not canonical runtime truth.
 
 ## Entries
 
+### 2026-12-29 - Core 1 & Core 2 turn-budget optimization (unified apply_patch, Full Bash batch, 45s debate wait, compound open_workspace & search)
+
+- Updated: [current state](../../docs/CURRENT_STATE.md), [module map](../../docs/repo-map/MODULES.md), [symbol graph](../../docs/repo-map/SYMBOL_GRAPH.md), [impact summary](../../docs/IMPACT_SUMMARY.md), [README](../../README.md), and [English README](../../README.en.md).
+- Summary: Retired standalone `write` by unifying file creation (`expected_sha256: null` + `content`), full replacement (`content`), and partial `edits` into `apply_patch.changes[]`; opened `bash.commands[]` (up to 8 commands) to Full Bash; raised `codex_debate` `wait_ms` cap to 45s; added `include_inspect`/`include_git_log`/`read_files` to `open_workspace` and `queries[]`/`include_sha256` to `search`.
+- Evidence: Host `npm test` (`npm run build && node --test`) passed **64/64** tests on macOS arm64 (Node.js v24.14.1), including new compound `open_workspace` and multi-query `search` + direct `apply_patch` regressions.
+- Next check: Monitor live web Gemini sessions for turn-call reduction and continue [roadmap](../../docs/ROADMAP.md) priorities.
+
 ### 2026-12-28 - Guarded ripgrep hardening, Bash module split, and repo-docs alignment
 
 - Updated: [current state](../../docs/CURRENT_STATE.md), [layers](../../docs/LAYERS.md), [roadmap](../../docs/ROADMAP.md), [module map](../../docs/repo-map/MODULES.md), [symbol graph](../../docs/repo-map/SYMBOL_GRAPH.md), [completed MCP plan](../../docs/plans/sleek-mcp-architecture.ko.md), [plans index](../../docs/plans/README.md), [impact summary](../../docs/IMPACT_SUMMARY.md), and [memory index](index.md).

@@ -96,7 +96,7 @@ test('large partial edits and checkpoint restoration preserve all other bytes an
   await check('b.txt', b);
 
   const oversized = '가'.repeat(333_334); // 1,000,002 bytes, below the HTTP body limit.
-  assert.equal((await call('write', { path: 'new.txt', content: oversized })).isError, true);
+  assert.equal((await call('apply_patch', { changes: [{ path: 'new.txt', expected_sha256: null, content: oversized }] })).isError, true);
   assert.equal((await call('apply_patch', { changes: [{ ...changes[0], edits: [{ old_text: 'last', new_text: oversized }] }] })).isError, true);
   await check('a.txt', changed);
 });
