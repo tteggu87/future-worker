@@ -78,19 +78,19 @@ export function registerVisualQaTools(
 
   register("visual_qa", {
     title: "Visual QA",
-    description: "Run Visual QA captures (action='run'; omit preset to list approved presets; prefer status with kind='visual_qa_presets' for read-only lookup, or pass preset to capture and publish screenshots to Google Drive) or read the latest published run without recapturing (action='latest'; prefer status with kind='visual_qa_latest' for read-only lookup). Reuse operation_id to recover the same submission. Use status (kind='job') if a run is still pending.",
+    description: "Run a Visual QA capture preset and publish screenshots to Google Drive (action='run' with preset; reuse operation_id to recover a submission; poll pending runs with status kind='job'). For read-only lookup, prefer status(kind='visual_qa_presets') or status(kind='visual_qa_latest'); legacy action='latest' and preset-less action='run' remain supported.",
     annotations: { ...HANDOFF_WRITE_ANNOTATIONS, destructiveHint: true, openWorldHint: true },
     inputSchema: {
       workspace_id,
-      action: z.enum(["run", "latest"]).describe("Choose 'run' to list presets or run Visual QA, or 'latest' to read the last published run without recapturing."),
-      preset: visualIdSchema.optional(),
-      shots: selection,
-      routes: selection,
-      force_build: z.boolean().optional(),
+      action: z.enum(["run", "latest"]).describe("Choose 'run' with preset to capture screenshots, or legacy 'latest' (prefer status kind='visual_qa_latest')."),
+      preset: visualIdSchema.optional().describe("Approved preset ID for action='run' (discover with status kind='visual_qa_presets'). Omit only for legacy preset listing."),
+      shots: selection.describe("Optional shot IDs (up to 32) to capture within the selected preset."),
+      routes: selection.describe("Optional route IDs (up to 32) to capture within the selected preset."),
+      force_build: z.boolean().optional().describe("Set true to force a fresh project build before capturing. Defaults to preset policy."),
       publish: z.boolean().optional().describe("Defaults to true. Set false for a local capture check."),
-      operation_id: z.string().regex(GEMINI_OPERATION_ID).optional(),
+      operation_id: z.string().regex(GEMINI_OPERATION_ID).optional().describe("Optional idempotency ID (8-128 chars: letters, digits, _, ., -) to reuse or recover the same run."),
       wait_ms: clampedJobWait(backend.waitLimit, backend.waitLimit),
-      suite: visualIdSchema.optional().describe("With action='latest', filter by suite name.")
+      suite: visualIdSchema.optional().describe("With legacy action='latest', filter by suite name.")
     }
   }, async (args, signal) => {
     if (args.action === "latest") {

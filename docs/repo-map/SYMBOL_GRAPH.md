@@ -14,7 +14,8 @@ Use codegraph, LSP, AST-aware search, or targeted `rg` results as evidence.
 
 | Symbol | Role | Called By | Calls | Change Risk |
 | --- | --- | --- | --- | --- |
-| `src/tools/status.ts:registerStatusTool` | Registers read-only status kinds for active backends. | `createFutureWorkerServer` | `listCheckpointsResult`, `latestVisualQaResult`, `listVisualQaPresetsResult`, `createWorkspaceJobReaders` | high |
+| `src/tools/status.ts:registerStatusTool` | Registers read-only status kinds for active backends and notes the `get_codex_debate` boundary when Codex debate is enabled. | `createFutureWorkerServer` | `listCheckpointsResult`, `latestVisualQaResult`, `listVisualQaPresetsResult`, `createWorkspaceJobReaders` | high |
+| `src/tools/debate.ts:registerGeminiDebateTools` | Registers `codex_debate`, `get_codex_debate`, and `cancel_codex_debate` with default `wait_ms` up to `debate.waitLimit` (45s) unless `wait_ms=0`. | `createFutureWorkerServer` | `waitMilliseconds`, `GeminiCodexDebate.submit`, `GeminiCodexDebate.wait`, `GeminiCodexDebate.get`, `GeminiCodexDebate.cancel` | medium |
 | `src/tools/geminiJobs.ts:createWorkspaceJobReaders` | Shared job list and lookup with workspace permission and wait limits. | `registerStatusTool`, `registerWorkspaceJobTool` | Visual QA, VM job, and Codex task backends | high |
 | `src/guardedRipgrep.ts:withGuardedRipgrep` | Resolves a trusted operator `rg` binary with component/symlink-chain checks and provisions a private snapshot directory. | `src/searchOps.ts:searchWorkspace` | `operatorRipgrep`, `resolveTrustedRipgrepCandidate`, `isTrustedRipgrepDirectory`, `isTrustedRipgrepExecutable` | high |
 | `src/bashPolicy.ts:assertSafeCommand` | Enforces `off`/`safe`/`full` Bash command policy, blocked patterns, and package-script allowlist. | `src/bashOps.ts:validateBashBatch`, `src/bashOps.ts:runBash` | `isMacSharedWorkspaceBash`, `startsWithAllowedPrefix` | high |

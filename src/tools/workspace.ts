@@ -412,7 +412,7 @@ export function registerWorkspaceTools(
 
   register("open_workspace", {
     title: "Open Workspace",
-    description: "Open an allowed project by alias, workspace ID, or root/path. Optionally gather tree, AGENTS.md, git status/log, workspace inspection, and up to 16 files in one call.",
+    description: "Open an allowed project by alias, workspace ID, or root/path. Optionally gather tree, AGENTS.md, git status/log, workspace inspection, and up to 16 files (with full-file SHA-256 ready for apply_patch) in one call.",
     inputSchema: {
       project: z.string().trim().min(1).optional().describe("Project alias returned by list_workspaces."),
       workspace_id: z.string().trim().min(1).optional().describe("Workspace ID returned by list_workspaces."),
@@ -429,7 +429,7 @@ export function registerWorkspaceTools(
       include_inspect: z.union([z.boolean(), z.enum(["summary", "full"])]).optional()
         .describe("Include bounded repository analysis (true or 'summary' for a fast overview, 'full' for symbols and relationships). Default: false."),
       read_files: z.array(z.union([z.string().min(1).max(512), batchReadFile])).min(1).max(MAX_OPEN_WORKSPACE_READ_FILES).optional()
-        .describe("Read up to 16 workspace-relative files in the same call. Each item can be a path string or a read files entry."),
+        .describe("Read up to 16 workspace-relative files in the same call, returning previews and full-file sha256 ready for apply_patch. Each item can be a path string or a read files entry."),
       read_max_bytes: z.number().int().min(1000).max(256_000).optional()
         .describe("Maximum shared preview bytes for read_files. Defaults to 32,000 bytes, capped by server config.")
     },

@@ -34,10 +34,10 @@ export function registerCheckpointTools(
 
   register("checkpoint", {
     title: "Manage File Checkpoints",
-    description: "List recent protected file changes (action='list'; prefer status with kind='checkpoints' for read-only lookup) or preview/apply a checkpoint restore (action='restore'; dry_run defaults to true, applying requires operator approval, dry_run=false, and preview_fingerprint).",
+    description: "Preview or apply a rollback for a protected file checkpoint (action='restore'; dry_run defaults to true; applying requires operator approval, dry_run=false, and preview_fingerprint). For read-only checkpoint listing, prefer status(kind='checkpoints'); legacy action='list' remains supported.",
     inputSchema: {
       workspace_id,
-      action: z.enum(["list", "restore"]).describe("Choose 'list' to inspect recent checkpoints or 'restore' to preview/apply a rollback."),
+      action: z.enum(["restore", "list"]).describe("Choose 'restore' to preview/apply a rollback, or legacy 'list' (prefer status kind='checkpoints')."),
       limit: z.number().int().min(1).max(30).optional().describe("With action='list', maximum checkpoints to return."),
       checkpoint_id: z.string().regex(CHECKPOINT_ID).optional().describe("Required with action='restore'."),
       paths: z.array(z.string().min(1).max(4096)).min(1).max(MAX_CHECKPOINT_PATHS).optional()

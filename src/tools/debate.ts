@@ -30,7 +30,8 @@ function debateResult(job: ReturnType<GeminiCodexDebate["get"]> & { duplicate?: 
 export function registerGeminiDebateTools(
   register: RegisterTool, workspaces: WorkspaceManager, debate: GeminiCodexDebate, requestSignal?: AbortSignal
 ): void {
-  const wait_ms = waitMilliseconds(debate.waitLimit, 45_000);
+  const defaultWaitMs = debate.waitLimit;
+  const wait_ms = waitMilliseconds(debate.waitLimit, defaultWaitMs, defaultWaitMs);
   const handle = {
     workspace_id: z.string().min(1).describe(WORKSPACE_ID_DESCRIPTION),
     job_id: codexDebateJobIdSchema.describe("Private job ID returned by codex_debate.")
@@ -40,7 +41,9 @@ export function registerGeminiDebateTools(
     description: [
       "Request an independent, read-only Codex critique of code or a proposed plan.",
       "Pass saved screenshots in image_paths to review layout, clipping, overlap, or desktop and mobile differences. For image-only review, omit snapshot_paths.",
-      "Poll get_codex_debate for the review, or pass wait_ms (up to 45000 ms) to wait during submission. Use at most two rounds."
+      defaultWaitMs > 0
+        ? `Waits up to ${defaultWaitMs} ms by default (set wait_ms=0 to return immediately); if still pending, poll get_codex_debate. Use at most two rounds.`
+        : "Poll get_codex_debate for the review. Use at most two rounds."
     ].join(" "),
     annotations: { ...HANDOFF_WRITE_ANNOTATIONS, openWorldHint: true },
     inputSchema: { ...codexDebateInputSchema.shape, wait_ms }
@@ -50,8 +53,9 @@ export function registerGeminiDebateTools(
     const submitted = debate.submit(workspace, input);
     if (!("job_id" in submitted)) return textResult(jobSubmissionText(submitted, "Codex debate job", "get_codex_debate"), { ...submitted });
 
-    const job = wait_ms && isPending(submitted)
-      ? { ...await debate.wait(workspace, submitted.job_id, wait_ms, waitSignal(requestSignal, signal)), ...(submitted.duplicate && { duplicate: true as const }) }
+    const waitMs = wait_ms ?? defaultWaitMs;
+    const job = waitMs && isPending(submitted)
+      ? { ...await debate.wait(workspace, submitted.job_id, waitMs, waitSignal(requestSignal, signal)), ...(submitted.duplicate && { duplicate: true as const }) }
       : submitted;
     if (!isPending(job)) return debateResult(job);
     return textResult([jobSubmissionText(job, "Codex debate job", "get_codex_debate"), jobIssueText(job, job.message),
@@ -61,13 +65,16 @@ export function registerGeminiDebateTools(
 
   register("get_codex_debate", {
     title: "Get Codex Debate Result",
-    description: "Read the status and final response of a submitted Codex debate job.",
+    description: defaultWaitMs > 0
+      ? `Read the status and final response of a submitted Codex debate job. Waits up to ${defaultWaitMs} ms by default; set wait_ms=0 to inspect immediately.`
+      : "Read the status and final response of a submitted Codex debate job.",
     annotations: READ_ONLY_ANNOTATIONS,
     inputSchema: { ...handle, wait_ms }
   }, async (args, signal) => {
     const workspace = workspaces.getWorkspace(args.workspace_id);
-    const job = args.wait_ms
-      ? await debate.wait(workspace, args.job_id, args.wait_ms, waitSignal(requestSignal, signal))
+    const waitMs = args.wait_ms ?? defaultWaitMs;
+    const job = waitMs
+      ? await debate.wait(workspace, args.job_id, waitMs, waitSignal(requestSignal, signal))
       : debate.get(workspace, args.job_id);
     return debateResult(job);
   });

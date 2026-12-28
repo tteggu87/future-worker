@@ -117,7 +117,7 @@ export function registerFileMutationTools(
   register("apply_patch",
     {
       title: "Apply Patch",
-      description: "Create new files, replace full files, or apply partial edits atomically across 1 to 32 files in one changes array. For each path, pass expected_sha256: null with content to create a new file (creates missing parent directories), or pass the full-file SHA-256 from read with either content (full replacement) or edits (ordered partial replacements). For a prepared unified diff use patch and expected_sha256_by_path instead.",
+      description: "Create new files, replace full files, or apply partial edits atomically across 1 to 32 files in one changes array. For new files, pass expected_sha256: null (do not omit) with content (creates missing parent directories). For existing files, pass the full-file SHA-256 from read/open_workspace/search with either content (full replacement) or edits (ordered partial replacements). For a prepared unified diff use patch and expected_sha256_by_path instead.",
       inputSchema: {
         workspace_id: mutationWorkspaceId,
         patch: z.string().optional().describe("Unified diff patch to apply. File paths must stay inside the workspace and avoid blocked paths."),
@@ -126,12 +126,12 @@ export function registerFileMutationTools(
         changes: z.array(z.object({
           path: z.string().min(1),
           expected_sha256: z.string().regex(/^[a-f0-9]{64}$/).nullable()
-            .describe("Current full-file SHA-256 from read for existing files, or null to create a new file."),
+            .describe("Required on every entry: pass the full-file SHA-256 from read/open_workspace/search for existing files, or explicit null (do not omit) to create a new file."),
           edits: editList.optional()
             .describe("Ordered partial replacements for an existing file. Use instead of content; requires a non-null expected_sha256."),
           content: z.string().max(config.maxWriteBytes).optional()
             .describe("Complete UTF-8 file contents to create a new file (expected_sha256: null) or replace an existing file (expected_sha256 from read). Use instead of edits.")
-        })).min(1).max(32).optional().describe('Mix file creations (expected_sha256: null + content), full replacements (expected_sha256 + content), and partial edits (expected_sha256 + edits) in one atomic batch. Group all replacements for each path into one entry.')
+        })).min(1).max(32).optional().describe('1 to 32 file entries applied atomically under one checkpoint. Examples: create {"path":"a.ts","expected_sha256":null,"content":"..."}, replace {"path":"b.ts","expected_sha256":"<sha>","content":"..."}, partial edit {"path":"c.ts","expected_sha256":"<sha>","edits":[{"old_text":"...","new_text":"..."}]}.')
       },
       annotations: LOCAL_WRITE_ANNOTATIONS
     },

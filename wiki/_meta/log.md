@@ -12,6 +12,13 @@ This page preserves working context; it is not canonical runtime truth.
 
 ## Entries
 
+### 2026-12-29 - MCP tool description, schema UX polish, and codex_debate default wait
+
+- Updated: [impact summary](../../docs/IMPACT_SUMMARY.md), `src/tools/{files,workspace,visualQa,checkpoint,geminiJobs,jobWait,debate,status}.ts`, and `test/optin-extensions.test.mjs`.
+- Summary: Added 1-line `apply_patch.changes` create/replace/edit examples and explicit `null` guidance, documented `open_workspace.read_files` SHA-256 output, filled missing `visual_qa` parameter descriptions, reordered `checkpoint`/`visual_qa`/`workspace_job` descriptions & enums action-first, defaulted `codex_debate`/`get_codex_debate` `wait_ms` to `debate.waitLimit` (45s), and noted `get_codex_debate` boundary on `status`.
+- Evidence: Host `npm test` passed **64/64** tests (macOS arm64, Node.js v24.14.1) and `repo_docs.py gate --gear full --finalize` passed with 0 errors and 0 warnings.
+- Next check: Continue [roadmap](../../docs/ROADMAP.md) priorities.
+
 ### 2026-12-29 - Guarded lstat precondition check for apply_patch file creation
 
 - Updated: [impact summary](../../docs/IMPACT_SUMMARY.md) and `src/extensions/geminiPatch.ts`.

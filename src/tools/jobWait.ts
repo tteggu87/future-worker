@@ -1,13 +1,18 @@
 import { z } from "zod";
 import type { GeminiJobProgress } from "../extensions/geminiJobQueue.js";
 
-export function waitMilliseconds(limit: number, recommended?: number) {
+export function waitMilliseconds(limit: number, recommended?: number, defaultMs = 0) {
   const immediate = "Omit or use 0 to return immediately.";
   let description = `Waiting is disabled by the operator. ${immediate}`;
   if (limit > 0) {
-    description = recommended === undefined
-      ? `${immediate} To wait during submission, set a timeout up to ${limit} ms.`
-      : `Wait for a final result. Try ${Math.min(limit, recommended)} ms. ${immediate}`;
+    const effectiveDefault = Math.min(limit, defaultMs);
+    if (effectiveDefault > 0) {
+      description = `Wait up to ${limit} ms for a final result (defaults to ${effectiveDefault} ms). Use 0 to return immediately.`;
+    } else {
+      description = recommended === undefined
+        ? `${immediate} To wait during submission, set a timeout up to ${limit} ms.`
+        : `Wait for a final result. Try ${Math.min(limit, recommended)} ms. ${immediate}`;
+    }
   }
   return z.number().int().min(0).max(limit).optional().describe(description);
 }

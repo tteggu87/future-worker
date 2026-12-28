@@ -9,19 +9,32 @@ superseded_by: N/A
 
 ## Changed
 
-- **Guarded create precondition check (`src/extensions/geminiPatch.ts`)**:
-  - Updated `applyGeminiEdits` so `isCreate` (`expected_sha256: null`) checks existing path occupancy via `fsp.lstat(filename)` before reading file contents. Missing paths (`ENOENT`) proceed directly to creation, while any pre-existing entry (regular file, binary/oversized file, symlink, or directory) immediately fails with `Patch precondition failed for <path>. File already exists.` without unnecessary reads or misleading UTF-8/size errors.
-  - Existing-file updates (`expected_sha256 !== null`) continue reading and verifying SHA-256 via `readImage`.
+- **Tool schema and description UX polish (5 improvements)**:
+  - **`apply_patch` (`src/tools/files.ts`)**: Added a 1-line JSON example covering create/replace/edit in `changes` and emphasized explicit `expected_sha256: null (do not omit)` for new files.
+  - **`open_workspace` (`src/tools/workspace.ts`)**: Documented that `read_files` returns previews and full-file `sha256` ready for `apply_patch`.
+  - **`visual_qa` (`src/tools/visualQa.ts`)**: Added missing descriptions for `preset`, `shots`, `routes`, `force_build`, and `operation_id` (including the 8–128 char idempotency format).
+  - **CQRS action-first descriptions (`src/tools/checkpoint.ts`, `src/tools/visualQa.ts`, `src/tools/geminiJobs.ts`)**: Led descriptions and action enums with the primary mutating/run/cancel actions (`restore`, `run`, `cancel`) and steered read-only queries to `status`.
+  - **`codex_debate` default wait & `status` boundary (`src/tools/jobWait.ts`, `src/tools/debate.ts`, `src/tools/status.ts`)**: Defaulted omitted `wait_ms` on `codex_debate` and `get_codex_debate` to `debate.waitLimit` (`45_000` ms, with `wait_ms: 0` for immediate return) and noted `get_codex_debate` in `status` when `codex_debate` is enabled.
+  - Added schema and behavioral tests in `test/optin-extensions.test.mjs`.
 
-Changed paths (working tree over base commit `95a9c445f108b380cee1d8611975426464b4051b`):
+Changed paths (working tree over base commit `277d62a4335f6be4ba3c536804699bfe0f2de204`):
 
 - `docs/IMPACT_SUMMARY.md`
-- `src/extensions/geminiPatch.ts`
+- `docs/repo-map/SYMBOL_GRAPH.md`
+- `src/tools/checkpoint.ts`
+- `src/tools/debate.ts`
+- `src/tools/files.ts`
+- `src/tools/geminiJobs.ts`
+- `src/tools/jobWait.ts`
+- `src/tools/status.ts`
+- `src/tools/visualQa.ts`
+- `src/tools/workspace.ts`
+- `test/optin-extensions.test.mjs`
 - `wiki/_meta/log.md`
 
 ## Checked Not Changed
 
-- `package.json`, `package-lock.json`, `bin/*`, `gateway/*`, `SECURITY.md`, `src/guard.ts`, and `src/tools/*`: no schema, dependency, or boundary changes.
+- `package.json`, `package-lock.json`, `bin/*`, `gateway/*`, `SECURITY.md`, `src/guard.ts`, and `src/extensions/*`: no runtime security, OAuth, or dependency changes.
 
 ## Remaining Legacy
 
@@ -34,7 +47,7 @@ Changed paths (working tree over base commit `95a9c445f108b380cee1d8611975426464
 
 ## New Terms Or Contracts
 
-- None; preserves the `apply_patch.changes[]` contract introduced in commit `95a9c44`.
+- `codex_debate` / `get_codex_debate` `wait_ms`: defaults to `debate.waitLimit` (`45_000` ms) when omitted; pass `0` to return immediately.
 
 ## Validator Summary
 

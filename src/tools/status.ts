@@ -35,10 +35,11 @@ export function registerStatusTool(
     ? z.string().min(1)
     : z.string().optional();
   const readers = createWorkspaceJobReaders(config, options);
+  const debateBoundary = config.geminiCodexDebate ? " For codex_debate jobs, use get_codex_debate." : "";
 
   register("status", {
     title: "Workspace Status",
-    description: "Read available workspace checkpoints, published Visual QA runs, approved Visual QA presets, or background job status without modifying files or submitting jobs.",
+    description: `Read available workspace checkpoints, published Visual QA runs, approved Visual QA presets, or background job status without modifying files or submitting jobs.${debateBoundary}`,
     annotations: READ_ONLY_ANNOTATIONS,
     inputSchema: {
       kind: z.enum(kinds).describe("Choose which workspace status to read."),
@@ -46,7 +47,11 @@ export function registerStatusTool(
       limit: z.int().min(1).max(checkpointStore ? 30 : 20).optional()
         .describe("With kind='checkpoints', return up to 30 checkpoints; with kind='jobs', return up to 20 jobs."),
       suite: visualIdSchema.optional().describe("With kind='visual_qa_latest', filter by suite name."),
-      job_id: z.string().min(16).max(256).optional().describe("Required with kind='job'."),
+      job_id: z.string().min(16).max(256).optional().describe(
+        config.geminiCodexDebate
+          ? "Required with kind='job' (for codex_debate jobs, use get_codex_debate)."
+          : "Required with kind='job'."
+      ),
       status: geminiJobStatusSchema.optional().describe("With kind='jobs', return only jobs in this state."),
       wait_ms: waitMilliseconds(workspaceJobWaitLimit(options), 15_000)
     }

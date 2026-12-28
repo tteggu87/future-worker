@@ -242,11 +242,11 @@ export function registerWorkspaceJobTool(
 
   register("workspace_job", {
     title: "Manage Workspace Jobs",
-    description: "Cancel a pending/running job (action='cancel'), list recent workspace jobs (action='list'), or check a job's status/output (action='get'). Prefer status with kind='jobs' or kind='job' for read-only lookup.",
+    description: "Cancel a pending or running background job (action='cancel'). For read-only job listing or status lookup, prefer status(kind='jobs') or status(kind='job'); legacy action='list' and action='get' remain supported.",
     annotations: HANDOFF_WRITE_ANNOTATIONS,
     inputSchema: {
       workspace_id,
-      action: z.enum(["list", "get", "cancel"]).describe("Choose 'list', 'get', or 'cancel'."),
+      action: z.enum(["cancel", "list", "get"]).describe("Choose 'cancel' to stop a pending/running job, or legacy 'list'/'get' (prefer status kind='jobs'/'job')."),
       job_id,
       status: geminiJobStatusSchema.optional().describe("With action='list', return only jobs in this state."),
       limit: z.int().min(1).max(20).optional().describe("With action='list', number of recent jobs to return (1-20, default 10)."),
