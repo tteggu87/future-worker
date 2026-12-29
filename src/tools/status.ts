@@ -36,6 +36,8 @@ export function registerStatusTool(
     : z.string().optional();
   const readers = createWorkspaceJobReaders(config, options);
   const debateBoundary = config.geminiCodexDebate ? " For codex_debate jobs, use get_codex_debate." : "";
+  const statusWaitLimit = workspaceJobWaitLimit(options);
+  const recommendedWaitMs = bashJobs ? statusWaitLimit : 15_000;
 
   register("status", {
     title: "Workspace Status",
@@ -53,7 +55,7 @@ export function registerStatusTool(
           : "Required with kind='job'."
       ),
       status: geminiJobStatusSchema.optional().describe("With kind='jobs', return only jobs in this state."),
-      wait_ms: waitMilliseconds(workspaceJobWaitLimit(options), 15_000)
+      wait_ms: waitMilliseconds(statusWaitLimit, recommendedWaitMs)
     }
   }, async (args, signal) => {
     const kind: StatusKind = args.kind;

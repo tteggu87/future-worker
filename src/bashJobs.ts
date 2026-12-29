@@ -3,7 +3,6 @@ import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import {
-  decodeBashOutput,
   makeExpandedWindowsBashEnv,
   makeRestrictedBashEnv,
   resolveBashInvocation,
@@ -12,12 +11,14 @@ import {
   type BashInvocation
 } from "./bashEnv.js";
 import {
+  assertBashSession,
   assertExpandedBashWorkspace,
   assertSafeCommand,
   isWritableGeminiBashWorkspace,
   workspaceAllowsFullGeminiBash
 } from "./bashPolicy.js";
 import { terminateExpandedWindowsProcessTree, terminateProcessTree } from "./bashOps.js";
+import { HeadTailStreamBuffer } from "./bashStreamBuffer.js";
 import type { BashMode, BashRuntime, WorkspaceConfig } from "./config.js";
 import { WorkspaceError, type PathGuard, type Workspace } from "./guard.js";
 import { pathRedactions, redactPathsInText, type PathRedactions } from "./pathLabels.js";
@@ -31,13 +32,12 @@ export const BASH_JOB_MAX_TIMEOUT_MS = 600_000;
 
 const MAX_CONCURRENT_JOBS = 3;
 const MAX_RETAINED_JOBS = 30;
+const MAX_WAITERS_PER_JOB = 4;
+const MAX_WAIT_GROUPS = 8;
 const JOB_TTL_MS = 30 * 60_000;
-const STREAM_HEAD_BYTES = 4 * 1024;
-const STREAM_TAIL_BYTES = 28 * 1024;
 const MAX_OBSERVED_OUTPUT_BYTES = 32 * 1024 * 1024;
 const POLICY_SWEEP_MS = 1_500;
 const RETENTION_SWEEP_MS = 60_000;
-const SEAM_SNAP_WINDOW = 512;
 
 export type BashJobStatus = "running" | "succeeded" | "failed" | "cancelled" | "timed_out";
 export type BashJobTerminationReason =
@@ -95,123 +95,6 @@ export type BashJobTerminationReporter = (outcome: {
   elapsed_ms: number;
 }) => void;
 
-class HeadTailStreamBuffer {
-  private readonly maxContiguous = STREAM_HEAD_BYTES + STREAM_TAIL_BYTES;
-  private contiguous: Buffer[] = [];
-  private contiguousBytes = 0;
-  private head?: Buffer;
-  private tailChunks: Buffer[] = [];
-  private tailBytes = 0;
-  totalBytes = 0;
-
-  append(chunk: Buffer): void {
-    if (!chunk.byteLength) return;
-    this.totalBytes += chunk.byteLength;
-    if (!this.head) {
-      this.contiguous.push(chunk);
-      this.contiguousBytes += chunk.byteLength;
-      if (this.contiguousBytes <= this.maxContiguous) return;
-      const combined = Buffer.concat(this.contiguous, this.contiguousBytes);
-      this.contiguous = [];
-      this.contiguousBytes = 0;
-      this.head = Buffer.from(combined.subarray(0, STREAM_HEAD_BYTES));
-      const rest = combined.subarray(STREAM_HEAD_BYTES);
-      this.pushTail(rest);
-      return;
-    }
-    this.pushTail(chunk);
-  }
-
-  private pushTail(chunk: Buffer): void {
-    if (chunk.byteLength >= STREAM_TAIL_BYTES) {
-      this.tailChunks = [Buffer.from(chunk.subarray(chunk.byteLength - STREAM_TAIL_BYTES))];
-      this.tailBytes = STREAM_TAIL_BYTES;
-      return;
-    }
-    this.tailChunks.push(chunk);
-    this.tailBytes += chunk.byteLength;
-    while (this.tailBytes > STREAM_TAIL_BYTES && this.tailChunks.length > 1) {
-      const overflow = this.tailBytes - STREAM_TAIL_BYTES;
-      const first = this.tailChunks[0]!;
-      if (first.byteLength <= overflow) {
-        this.tailChunks.shift();
-        this.tailBytes -= first.byteLength;
-      } else {
-        this.tailChunks[0] = Buffer.from(first.subarray(overflow));
-        this.tailBytes -= overflow;
-        break;
-      }
-    }
-    if (this.tailBytes > STREAM_TAIL_BYTES && this.tailChunks.length === 1) {
-      const only = this.tailChunks[0]!;
-      this.tailChunks[0] = Buffer.from(only.subarray(only.byteLength - STREAM_TAIL_BYTES));
-      this.tailBytes = STREAM_TAIL_BYTES;
-    }
-  }
-
-  render(platform: NodeJS.Platform, allowTrailingIncompleteUtf8: boolean, sanitize: (value: string) => string): { text: string; truncated: boolean } {
-    if (!this.head) {
-      if (!this.contiguousBytes) return { text: "", truncated: false };
-      const raw = Buffer.concat(this.contiguous, this.contiguousBytes);
-      return { text: sanitize(decodeBashOutput(raw, platform, allowTrailingIncompleteUtf8)), truncated: false };
-    }
-    const tailBuf = this.tailBytes ? Buffer.concat(this.tailChunks, this.tailBytes) : Buffer.alloc(0);
-    let headBytes = this.head;
-    let tailBytes = tailBuf;
-
-    if (platform !== "win32") {
-      // Snap head and tail seams to raw UTF-8 newline bytes first so omission counts are exact
-      // and lines (including tokens/paths) stay intact without splitting multi-byte sequences.
-      const headLastNl = headBytes.lastIndexOf(0x0a);
-      if (headLastNl >= 0 && headBytes.length - (headLastNl + 1) <= SEAM_SNAP_WINDOW) {
-        headBytes = headBytes.subarray(0, headLastNl + 1);
-      } else {
-        headBytes = trimTrailingIncompleteUtf8(headBytes);
-      }
-
-      const tailFirstNl = tailBytes.indexOf(0x0a);
-      if (tailFirstNl >= 0 && tailFirstNl < SEAM_SNAP_WINDOW) {
-        tailBytes = tailBytes.subarray(tailFirstNl + 1);
-      } else {
-        let tailOffset = 0;
-        while (tailOffset < tailBytes.length && tailOffset < 3 && (tailBytes[tailOffset]! & 0xc0) === 0x80) {
-          tailOffset += 1;
-        }
-        tailBytes = tailBytes.subarray(tailOffset);
-      }
-    }
-
-    const omittedBytes = Math.max(0, this.totalBytes - headBytes.length - tailBytes.length);
-    const headText = decodeBashOutput(headBytes, platform, true);
-    const tailText = decodeBashOutput(tailBytes, platform, allowTrailingIncompleteUtf8);
-    const safeHead = sanitize(headText);
-    const safeTail = sanitize(tailText);
-    const marker = `\n...[omitted ${omittedBytes} bytes]...\n`;
-    return { text: `${safeHead}${marker}${safeTail}`, truncated: true };
-  }
-}
-
-function trimTrailingIncompleteUtf8(buf: Buffer): Buffer {
-  if (!buf.length) return buf;
-  // Walk back at most 3 continuation bytes (10xxxxxx) to inspect the lead byte.
-  let i = buf.length - 1;
-  let continuations = 0;
-  while (i >= 0 && continuations < 3 && (buf[i]! & 0xc0) === 0x80) {
-    i -= 1;
-    continuations += 1;
-  }
-  if (i < 0) return buf.subarray(0, 0);
-  const lead = buf[i]!;
-  let expected = 1;
-  if ((lead & 0x80) === 0) expected = 1;
-  else if ((lead & 0xe0) === 0xc0) expected = 2;
-  else if ((lead & 0xf0) === 0xe0) expected = 3;
-  else if ((lead & 0xf8) === 0xf0) expected = 4;
-  else return buf.subarray(0, i);
-  const actual = buf.length - i;
-  return actual < expected ? buf.subarray(0, i) : buf;
-}
-
 function expandedBashPaths(config: WorkspaceConfig, workspace: Pick<Workspace, "id" | "root">): PathRedactions {
   const paths = pathRedactions(config, workspace);
   if (process.platform !== "win32") return paths;
@@ -242,12 +125,13 @@ interface BashJobEntry {
   bashRuntime: BashRuntime;
   createdAtMs: number;
   createdAtIso: string;
-  startedAtMs: number;
+  startedMonoMs: number;
   startedAtIso: string;
   finishedAtMs?: number;
+  finishedMonoMs?: number;
   finishedAtIso?: string;
   expiresAtMs?: number;
-  lastOutputAtMs?: number;
+  lastOutputMonoMs?: number;
   timeoutMs: number;
   status: BashJobStatus;
   exitCode: number | null;
@@ -386,9 +270,10 @@ export class BashJobManager {
   }
 
   private snapshot(job: BashJobEntry, duplicate?: true): BashJobSnapshot {
-    const now = Date.now();
+    const nowMono = performance.now();
     const running = job.status === "running";
-    const elapsedMs = Math.max(0, (job.finishedAtMs ?? now) - job.startedAtMs);
+    const endMono = job.finishedMonoMs ?? nowMono;
+    const elapsedMs = Math.max(0, Math.round(endMono - job.startedMonoMs));
     const sanitize = (text: string) => redactSensitiveText(redactPathsInText(text, job.paths, process.platform === "win32"));
     const stdout = job.stdout.render(process.platform, running || Boolean(job.reason), sanitize);
     const stderr = job.stderr.render(process.platform, running || Boolean(job.reason), sanitize);
@@ -406,7 +291,7 @@ export class BashJobManager {
       ...(job.finishedAtIso !== undefined && { finished_at: job.finishedAtIso }),
       elapsed_ms: elapsedMs,
       timeout_ms: job.timeoutMs,
-      last_output_ms_ago: job.lastOutputAtMs !== undefined ? Math.max(0, (job.finishedAtMs ?? now) - job.lastOutputAtMs) : null,
+      last_output_ms_ago: job.lastOutputMonoMs !== undefined ? Math.max(0, Math.round(endMono - job.lastOutputMonoMs)) : null,
       observed_bytes: job.observedBytes,
       exit_code: job.exitCode,
       signal: job.signal,
@@ -421,7 +306,7 @@ export class BashJobManager {
   }
 
   private summary(job: BashJobEntry): BashJobSummary {
-    const now = Date.now();
+    const endMono = job.finishedMonoMs ?? performance.now();
     return {
       job_id: job.jobId,
       workspace_id: job.workspaceId,
@@ -429,7 +314,7 @@ export class BashJobManager {
       status: job.status,
       created_at: job.createdAtIso,
       ...(job.finishedAtIso !== undefined && { finished_at: job.finishedAtIso }),
-      elapsed_ms: Math.max(0, (job.finishedAtMs ?? now) - job.startedAtMs),
+      elapsed_ms: Math.max(0, Math.round(endMono - job.startedMonoMs)),
       exit_code: job.exitCode,
       command: summarizeCommand(job.displayCommand),
       ...(job.reason !== undefined && { reason: job.reason })
@@ -460,6 +345,7 @@ export class BashJobManager {
       bashMode: effectiveModeInitial,
       geminiBashScope: effectiveModeInitial === "full" ? "full" : "workspace"
     };
+    assertBashSession(effectiveConfigInitial);
     assertExpandedBashWorkspace(effectiveConfigInitial, workspace);
     assertSafeCommand(effectiveConfigInitial, command);
 
@@ -539,6 +425,7 @@ export class BashJobManager {
       bashMode: effectiveModeAtSpawn,
       geminiBashScope: effectiveModeAtSpawn === "full" ? "full" : "workspace"
     };
+    assertBashSession(effectiveConfigAtSpawn);
     assertExpandedBashWorkspace(effectiveConfigAtSpawn, workspace);
     assertSafeCommand(effectiveConfigAtSpawn, command);
 
@@ -579,6 +466,7 @@ export class BashJobManager {
     const displayCommand = redactSensitiveText(redactPathsInText(command, paths, windows));
     const jobId = `bash_${randomBytes(12).toString("hex")}`;
     const now = Date.now();
+    const nowMono = performance.now();
     const nowIso = new Date(now).toISOString();
     let resolveDone!: () => void;
     const done = new Promise<void>(resolve => { resolveDone = resolve; });
@@ -596,7 +484,7 @@ export class BashJobManager {
       bashRuntime: invocation.runtime,
       createdAtMs: now,
       createdAtIso: nowIso,
-      startedAtMs: now,
+      startedMonoMs: nowMono,
       startedAtIso: nowIso,
       timeoutMs,
       status: "running",
@@ -643,7 +531,9 @@ export class BashJobManager {
       settled = true;
       clearTimers();
       const finishedAt = Date.now();
+      const finishedMono = performance.now();
       entry.finishedAtMs = finishedAt;
+      entry.finishedMonoMs = finishedMono;
       entry.finishedAtIso = new Date(finishedAt).toISOString();
       entry.expiresAtMs = finishedAt + JOB_TTL_MS;
       entry.child = undefined;
@@ -664,7 +554,7 @@ export class BashJobManager {
           this.recordTermination?.({
             reason: reporterReason,
             cleanup_unconfirmed: entry.cleanupUnconfirmed === true,
-            elapsed_ms: Math.max(0, finishedAt - entry.startedAtMs)
+            elapsed_ms: Math.max(0, Math.round(finishedMono - entry.startedMonoMs))
           });
         } catch {
           // Ignore telemetry reporter errors so settlement always completes.
@@ -717,7 +607,7 @@ export class BashJobManager {
     timeoutTimer.unref();
 
     const onOutput = (stream: HeadTailStreamBuffer, chunk: Buffer) => {
-      entry.lastOutputAtMs = Date.now();
+      entry.lastOutputMonoMs = performance.now();
       entry.observedBytes += chunk.byteLength;
       stream.append(chunk);
       if (entry.observedBytes > MAX_OBSERVED_OUTPUT_BYTES) {
@@ -772,6 +662,10 @@ export class BashJobManager {
     }
     const job = this.find(config, workspace, jobId);
     if (!waitMs || signal?.aborted || job.status !== "running") {
+      return this.snapshot(job);
+    }
+    const existingGroup = this.waiters.get(jobId);
+    if (existingGroup ? existingGroup.size >= MAX_WAITERS_PER_JOB : this.waiters.size >= MAX_WAIT_GROUPS) {
       return this.snapshot(job);
     }
     await new Promise<void>(resolve => {

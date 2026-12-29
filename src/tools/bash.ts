@@ -1,7 +1,7 @@
 import { StringDecoder } from "node:string_decoder";
 import { z } from "zod";
 import {
-  BASH_JOB_DEFAULT_TIMEOUT_MS, BASH_JOB_DEFAULT_WAIT_MS, BASH_JOB_MAX_TIMEOUT_MS,
+  BASH_JOB_DEFAULT_TIMEOUT_MS, BASH_JOB_DEFAULT_WAIT_MS, BASH_JOB_MAX_TIMEOUT_MS, BASH_JOB_WAIT_MAX_MS,
   type BashJobManager, type BashJobSnapshot
 } from "../bashJobs.js";
 import { GEMINI_SAFE_BASH_COMMAND_NAMES, isExpandedGeminiBash, runBash, validateBashBatch, type BashResult } from "../bashOps.js";
@@ -174,7 +174,7 @@ async function bashBatchResult(
   return textResult(lines.join("\n"), { workspace_id: workspace.id, status, elapsed_ms: elapsedMs, timeout_ms: timeoutMs, results });
 }
 
-export function bashJobResult(job: BashJobSnapshot) {
+export function bashJobResult(job: BashJobSnapshot, waitLimit = BASH_JOB_WAIT_MAX_MS) {
   const running = job.status === "running";
   const lastOutput = job.last_output_ms_ago === null ? "none yet" : `${job.last_output_ms_ago} ms ago`;
   const lines = [
@@ -191,7 +191,7 @@ export function bashJobResult(job: BashJobSnapshot) {
     ...(job.cleanup_unconfirmed ? ["Process tree cleanup could not be confirmed."] : []),
     ...(job.duplicate ? ["Reused the existing job for this operation ID."] : []),
     ...(running
-      ? [`Next: call status(kind='job', workspace_id='${job.workspace_id}', job_id='${job.job_id}', wait_ms=45000) or workspace_job(action='cancel', workspace_id='${job.workspace_id}', job_id='${job.job_id}').`]
+      ? [`Next: call status(kind='job', workspace_id='${job.workspace_id}', job_id='${job.job_id}', wait_ms=${waitLimit}) or workspace_job(action='cancel', workspace_id='${job.workspace_id}', job_id='${job.job_id}').`]
       : [])
   ];
   const headingSuffix = running ? " (live preview)" : "";
@@ -288,7 +288,7 @@ export function registerBashTool(
                 ...(submitted.duplicate ? { duplicate: true as const } : {})
               }
               : submitted;
-            return bashJobResult(job);
+            return bashJobResult(job, bashJobs!.waitLimit);
           }
         }
         if (args.timeout_ms !== undefined && args.timeout_ms > syncMaxTimeoutMs) {

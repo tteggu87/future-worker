@@ -13,7 +13,7 @@ superseded_by: N/A
 | --- | --- | --- | --- |
 | `bin/` | CLI commands, setup wizard, Tailscale Funnel ingress, instance config | `bin/future-worker.mjs`, `bin/setup.mjs`, `bin/tailscale.mjs`, `bin/instance.mjs` | high |
 | `gateway/` | OAuth 2.0 / PKCE gateway and private SQLite state | `gateway/gemini.mjs`, `gateway/state.mjs`, `gateway/windows-state.mjs` | high |
-| `src/` (core) | Guardrails, config, HTTP/MCP transport, file/git/search/guarded ripgrep, and layered Bash policy/env/execution/async jobs | `src/http.ts`, `src/mcp.ts`, `src/guard.ts`, `src/redact.ts`, `src/guardedRipgrep.ts`, `src/bashPolicy.ts`, `src/bashEnv.ts`, `src/bashOps.ts`, `src/bashJobs.ts`, `src/fsOps.ts` | high |
+| `src/` (core) | Guardrails, config, HTTP/MCP transport, file/git/search/guarded ripgrep, and layered Bash policy/env/stream-buffer/execution/async jobs | `src/http.ts`, `src/mcp.ts`, `src/guard.ts`, `src/redact.ts`, `src/guardedRipgrep.ts`, `src/bashPolicy.ts`, `src/bashEnv.ts`, `src/bashStreamBuffer.ts`, `src/bashOps.ts`, `src/bashJobs.ts`, `src/fsOps.ts` | high |
 | `src/tools/` | MCP tool schemas, compound bootstrap/search/batch-bash handlers, unified atomic `apply_patch`, shared read-only `status` hub | `src/tools/workspace.ts`, `src/tools/files.ts`, `src/tools/batchRead.ts`, `src/tools/bash.ts`, `src/tools/debate.ts`, `src/tools/git.ts`, `src/tools/status.ts`, `src/tools/visualQa.ts` | medium |
 | `src/extensions/` | Skills catalog, checkpoints, unified atomic patch engine, job queues (up to 45s debate wait), Codex/debate runners | `src/extensions/skillsCatalog.ts`, `src/extensions/checkpoint.ts`, `src/extensions/geminiPatch.ts`, `src/extensions/geminiJobQueue.ts`, `src/extensions/geminiCodexDebate.ts` | medium |
 | `src/analysis/` | Repository map, manifest classification, ranking, symbol graph, impact analysis | `src/analysis/index.ts`, `src/analysis/classify.ts`, `src/analysis/rank.ts`, `src/analysis/graph.ts`, `src/analysis/impact.ts` | medium |
@@ -25,7 +25,7 @@ superseded_by: N/A
 
 - `gateway/` owns OAuth and private state isolation (must remain outside registered workspaces).
 - `src/guard.ts`, `src/redact.ts`, and `src/guardedRipgrep.ts` own path containment, secret redaction, and executable trust validation across tools and skill loading.
-- `src/bashPolicy.ts` owns safe-command allowlists and workspace Bash eligibility; `src/bashEnv.ts` owns environment construction, executable resolution, and Windows output decoding; `src/bashOps.ts` owns synchronous process execution, batch enforcement, process-tree termination, and public re-exports; `src/bashJobs.ts` owns in-memory async background Bash lifecycle, bounded Head+Tail streaming buffers, and live policy kill switches.
+- `src/bashPolicy.ts` owns safe-command allowlists and workspace Bash eligibility; `src/bashEnv.ts` owns environment construction, executable resolution, and Windows output decoding; `src/bashStreamBuffer.ts` owns Head+Tail ring buffering with UTF-8 and seam-secret protection; `src/bashOps.ts` owns synchronous process execution, batch enforcement, process-tree termination, and public re-exports; `src/bashJobs.ts` owns in-memory async background Bash lifecycle, monotonic timing, bounded waiters, and live policy kill switches.
 - `src/extensions/skillsCatalog.ts` owns global (`--skills-dir`) and workspace (`--skills-config`) skill discovery and hot-reload caching.
 - `dist/` is generated TypeScript build output (gitignored).
 

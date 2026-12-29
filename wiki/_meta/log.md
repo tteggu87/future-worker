@@ -12,6 +12,13 @@ This page preserves working context; it is not canonical runtime truth.
 
 ## Entries
 
+### 2026-12-29 - Async Bash review hardening (bashStreamBuffer extraction, Windows UTF-8/secret seam defense, monotonic timing, waiter cap, and edge tests)
+
+- Updated: [current state](../../docs/CURRENT_STATE.md), [layers](../../docs/LAYERS.md), [module map](../../docs/repo-map/MODULES.md), [symbol graph](../../docs/repo-map/SYMBOL_GRAPH.md), [impact summary](../../docs/IMPACT_SUMMARY.md), `src/bashStreamBuffer.ts`, `src/bashJobs.ts`, `src/tools/{bash,geminiJobs,status}.ts`, and `test/bash-jobs.test.mjs`.
+- Summary: Extracted `HeadTailStreamBuffer` to `src/bashStreamBuffer.ts` with Windows UTF-8 seam snapping and long-line split-secret protection, switched `BashJobManager` durations to monotonic `performance.now()`, enforced `MAX_WAITERS_PER_JOB`/`MAX_WAIT_GROUPS` and `assertBashSession`, aligned `status`/`bash` `wait_ms` guidance, and added HTTP disconnect survival, idle `policyTimer`, `backend.close()`, waiter-cap, and Korean UTF-8 seam regression tests.
+- Evidence: Host `npm test` passed **68/68** tests (macOS arm64, Node.js v24.14.1) and `repo_docs.py gate --gear full --finalize` passed with 0 errors and 0 warnings.
+- Next check: Continue [roadmap](../../docs/ROADMAP.md) priorities.
+
 ### 2026-12-29 - In-memory async background Bash (BashJobManager) with Wait-Then-Detach and policy kill switch
 
 - Updated: [current state](../../docs/CURRENT_STATE.md), [layers](../../docs/LAYERS.md), [module map](../../docs/repo-map/MODULES.md), [symbol graph](../../docs/repo-map/SYMBOL_GRAPH.md), [impact summary](../../docs/IMPACT_SUMMARY.md), [README](../../README.md), [English README](../../README.en.md), `src/bashJobs.ts`, `src/bashOps.ts`, `src/http.ts`, `src/mcp.ts`, `src/tools/{bash,geminiJobs,status}.ts`, and `test/{bash-jobs,smoke}.test.mjs`.

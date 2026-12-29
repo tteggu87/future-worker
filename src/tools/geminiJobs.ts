@@ -216,7 +216,7 @@ export function createWorkspaceJobReaders(
       const waitMs = wait ? Math.min(wait, bashJobs.waitLimit) : 0;
       return bashJobResult(waitMs
         ? await bashJobs.wait(config, workspace, jobId, waitMs, waitSignal(requestSignal, signal))
-        : bashJobs.get(config, workspace, jobId));
+        : bashJobs.get(config, workspace, jobId), bashJobs.waitLimit);
     }
     if (visualQa && VISUAL_JOB_ID.test(jobId)) {
       if (!visualQa.allows(workspace)) throw new WorkspaceError("Visual QA is not enabled for this workspace.");
@@ -290,7 +290,7 @@ export function registerWorkspaceJobTool(
     }
 
     if (bashJobs && BASH_JOB_ID.test(args.job_id)) {
-      return bashJobResult(await bashJobs.cancel(config, workspace, args.job_id));
+      return bashJobResult(await bashJobs.cancel(config, workspace, args.job_id), bashJobs.waitLimit);
     }
     if (visualQa && VISUAL_JOB_ID.test(args.job_id)) {
       if (!visualQa.allows(workspace)) throw new WorkspaceError("Visual QA is not enabled for this workspace.");

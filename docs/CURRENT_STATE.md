@@ -19,7 +19,7 @@ superseded_by: N/A
 - `bin/`: CLI parsing, instance settings (`bin/instance.mjs`), interactive setup (`bin/setup.mjs`), Tailscale ingress (`bin/tailscale.mjs`), and visual QA init (`bin/visualQaInit.mjs`).
 - `gateway/`: OAuth 2.0 / PKCE authorization and SQLite token/client state (`gateway/gemini.mjs`, `gateway/state.mjs`, `gateway/windows-state.mjs`).
 - `src/`: TypeScript core compiled to `dist/` via `npm run build` (`tsc -p tsconfig.json`):
-  - Core guard, search, and Bash modules: `guard.ts`, `redact.ts`, `runtimePolicy.ts`, `guardedRipgrep.ts`, `searchOps.ts`, `bashPolicy.ts`, `bashEnv.ts`, `bashOps.ts`, `bashJobs.ts` (strict DAG `bashPolicy` <- `bashEnv` <- `bashOps` <- `bashJobs`, with `bashOps.ts` re-exporting public policy/env helpers).
+  - Core guard, search, and Bash modules: `guard.ts`, `redact.ts`, `runtimePolicy.ts`, `guardedRipgrep.ts`, `searchOps.ts`, `bashPolicy.ts`, `bashEnv.ts`, `bashStreamBuffer.ts`, `bashOps.ts`, `bashJobs.ts` (strict DAG `bashPolicy` <- `bashEnv` <- `bashStreamBuffer`/`bashOps` <- `bashJobs`, with `bashOps.ts` re-exporting public policy/env helpers).
   - `src/tools/`: MCP tool handlers (`workspace`, `files`, `batchRead`, `readViews`, `bash`, `git`, `gitImpact`, `status`, `checkpoint`, `visualQa`, `geminiJobs`, `codexTasks`, `debate`).
   - `src/extensions/`: stateful extensions including published skills catalog (`skillsCatalog.ts`), protected mutation checkpoints (`checkpoint.ts`), async job queue (`geminiJobQueue.ts`, `geminiJobs.ts`), and git publication (`gitPublication.ts`).
   - `src/analysis/`: repository structure, manifest classification (`classify.ts`), importance ranking (`rank.ts`), symbol extraction, dependency graph, and impact analysis.

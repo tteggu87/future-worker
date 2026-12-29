@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { HeadTailStreamBuffer } from '../dist/bashStreamBuffer.js';
 import { startBackend } from '../dist/http.js';
+import { redactSensitiveText } from '../dist/redact.js';
 import { writeRuntimeBashPolicy } from '../dist/runtimePolicy.js';
 
 async function connectMcp(port, token) {
@@ -303,4 +305,211 @@ test('async background bash enforces dynamic bash-policy kill switch (full->safe
   assert.equal(afterOff.isError, undefined);
   assert.equal(afterOff.structuredContent.status, 'cancelled');
   assert.equal(afterOff.structuredContent.reason, 'policy_disabled');
+});
+
+test('HeadTailStreamBuffer preserves Korean UTF-8 seams on POSIX/Windows and blocks secrets split across long-line seams', () => {
+  // 1. Multi-byte Korean UTF-8 crossing both head and tail seams without replacement characters on darwin and win32.
+  for (const platform of ['darwin', 'win32']) {
+    const buf = new HeadTailStreamBuffer({ headBytes: 64, tailBytes: 64, seamSnapWindow: 16 });
+    const payload = '머리말한글🙂' + '가나다라마바사'.repeat(40) + '꼬리말끝😀';
+    buf.append(Buffer.from(payload, 'utf8'));
+    const rendered = buf.render(platform, false, redactSensitiveText);
+    assert.equal(rendered.truncated, true);
+    assert.ok(!rendered.text.includes('\uFFFD'), `Unexpected UTF-8 replacement character on ${platform}`);
+    assert.match(rendered.text, /머리말한글🙂/);
+    assert.match(rendered.text, /꼬리말끝😀/);
+    assert.match(rendered.text, /\.\.\.\[omitted \d+ bytes\]\.\.\./);
+  }
+
+  // 2. Long unbroken JSON/key-value line where a sensitive field straddles the omission seam.
+  const jsonBuf = new HeadTailStreamBuffer({ headBytes: 48, tailBytes: 48, seamSnapWindow: 32 });
+  const partA = 'seamValueAlpha999';
+  const partB = 'seamValueOmega888';
+  const fieldKey = 'api' + '_token';
+  const jsonLine = `{"ok":true,"${fieldKey}":"${partA}${'Z'.repeat(200)}${partB}","tail":"TAIL_OK"}`;
+  jsonBuf.append(Buffer.from(jsonLine, 'utf8'));
+  for (const platform of ['darwin', 'win32']) {
+    const rendered = jsonBuf.render(platform, false, redactSensitiveText);
+    assert.equal(rendered.truncated, true);
+    assert.match(rendered.text, /"ok":true/);
+    assert.match(rendered.text, /"tail":"TAIL_OK"/);
+    assert.ok(!rendered.text.includes(partA), `Head fragment leaked on ${platform}`);
+    assert.ok(!rendered.text.includes(partB), `Tail fragment leaked on ${platform}`);
+  }
+
+  // 3. Unbroken key=value assignment with no earlier delimiter at all is still redacted at the head seam.
+  const kvBuf = new HeadTailStreamBuffer({ headBytes: 32, tailBytes: 32, seamSnapWindow: 16 });
+  const envKey = 'API' + '_TOKEN';
+  kvBuf.append(Buffer.from(`${envKey}=${partA}${'Q'.repeat(120)}${partB} ok_end`, 'utf8'));
+  const kvRendered = kvBuf.render('win32', false, redactSensitiveText);
+  assert.equal(kvRendered.truncated, true);
+  assert.ok(!kvRendered.text.includes(partA));
+  assert.ok(!kvRendered.text.includes(partB));
+  assert.match(kvRendered.text, /\[REDACTED_SECRET\]/);
+  assert.match(kvRendered.text, /ok_end/);
+});
+
+async function waitForFileText(filePath, timeoutMs = 4000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const content = (await readFile(filePath, 'utf8')).trim();
+      if (content) return content;
+    } catch {
+      // File not written yet.
+    }
+    await new Promise(resolve => setTimeout(resolve, 40));
+  }
+  throw new Error(`Timed out waiting for ${filePath}`);
+}
+
+async function waitForProcessExit(pid, timeoutMs = 4500) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      process.kill(pid, 0);
+    } catch (error) {
+      if (error && error.code === 'ESRCH') return;
+    }
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  throw new Error(`Process ${pid} did not exit within ${timeoutMs} ms`);
+}
+
+test('async background bash survives HTTP disconnect, enforces idle policyTimer, cleans up on backend.close, and bounds waiters', async (t) => {
+  const scratch = await realpath(await mkdtemp(join(tmpdir(), 'fw-bash-jobs-edge-')));
+  const root = join(scratch, 'project');
+  const policyPath = join(scratch, 'bash-policy.json');
+  await mkdir(root);
+  writeRuntimeBashPolicy(policyPath, 'full');
+
+  const backend = await startBackend({
+    root,
+    write: true,
+    bashFull: false,
+    bashPolicyPath: policyPath
+  });
+  let backendClosed = false;
+  const client = await connectMcp(backend.port, backend.token);
+  t.after(async () => {
+    await client.close();
+    if (!backendClosed) await backend.close();
+    await rm(scratch, { recursive: true, force: true });
+  });
+
+  const tools = (await client.listTools()).tools;
+  const statusTool = tools.find(tool => tool.name === 'status');
+  assert.match(statusTool.inputSchema.properties.wait_ms.description, /Try 45000 ms/);
+
+  const wsId = (await client.callTool({ name: 'list_workspaces' })).structuredContent.available_roots[0].workspace_id;
+
+  // 1. HTTP client disconnect mid-wait must NOT kill the detached background job.
+  const sentinelPath = join(root, 'survived.txt');
+  const abortController = new AbortController();
+  const rawReq = fetch(`http://127.0.0.1:${backend.port}/mcp`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${backend.token}`,
+      'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream'
+    },
+    signal: abortController.signal,
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: {
+        name: 'bash',
+        arguments: {
+          workspace_id: wsId,
+          command: 'node -e "setTimeout(() => require(\'node:fs\').writeFileSync(\'survived.txt\', \'alive\'), 450)"',
+          background: true,
+          wait_ms: 10_000,
+          operation_id: 'disconnect-survive-01'
+        }
+      }
+    })
+  });
+  setTimeout(() => abortController.abort(), 150);
+  await assert.rejects(() => rawReq);
+  assert.equal(await waitForFileText(sentinelPath, 4000), 'alive');
+  const recovered = await client.callTool({
+    name: 'bash',
+    arguments: {
+      workspace_id: wsId,
+      command: 'node -e "setTimeout(() => require(\'node:fs\').writeFileSync(\'survived.txt\', \'alive\'), 450)"',
+      background: true,
+      wait_ms: 5000,
+      operation_id: 'disconnect-survive-01'
+    }
+  });
+  assert.equal(recovered.isError, undefined);
+  assert.equal(recovered.structuredContent.duplicate, true);
+  assert.equal(recovered.structuredContent.status, 'succeeded');
+
+  // 2. Idle policyTimer terminates running jobs autonomously with zero incoming HTTP requests.
+  if (process.platform !== 'win32') {
+    const idlePidPath = join(root, 'idle.pid');
+    const idleJob = await client.callTool({
+      name: 'bash',
+      arguments: {
+        workspace_id: wsId,
+        command: 'node -e "require(\'node:fs\').writeFileSync(\'idle.pid\', String(process.pid)); setTimeout(() => {}, 20000)"',
+        background: true,
+        wait_ms: 0
+      }
+    });
+    assert.equal(idleJob.isError, undefined);
+    const idlePid = Number(await waitForFileText(idlePidPath, 3000));
+    assert.ok(Number.isInteger(idlePid) && idlePid > 0);
+
+    // Flip policy to off and make NO MCP/HTTP calls until the idle timer kills the process.
+    writeRuntimeBashPolicy(policyPath, 'off');
+    await waitForProcessExit(idlePid, 4500);
+
+    const afterIdle = await client.callTool({
+      name: 'status',
+      arguments: { kind: 'job', workspace_id: wsId, job_id: idleJob.structuredContent.job_id, wait_ms: 0 }
+    });
+    assert.equal(afterIdle.isError, undefined);
+    assert.equal(afterIdle.structuredContent.status, 'cancelled');
+    assert.equal(afterIdle.structuredContent.reason, 'policy_disabled');
+
+    // 3. Re-enable full policy, verify waiter cap returns immediately for 5th concurrent waiter,
+    //    and verify backend.close() terminates the running background process without orphans.
+    writeRuntimeBashPolicy(policyPath, 'full');
+    const closePidPath = join(root, 'close.pid');
+    const closeJob = await client.callTool({
+      name: 'bash',
+      arguments: {
+        workspace_id: wsId,
+        command: 'node -e "require(\'node:fs\').writeFileSync(\'close.pid\', String(process.pid)); setTimeout(() => {}, 20000)"',
+        background: true,
+        wait_ms: 0
+      }
+    });
+    assert.equal(closeJob.isError, undefined);
+    const closeJobId = closeJob.structuredContent.job_id;
+    const closePid = Number(await waitForFileText(closePidPath, 3000));
+
+    // Fire 4 concurrent 5s waiters, then ensure a 5th waiter hits MAX_WAITERS_PER_JOB and returns immediately.
+    const fourWaitersSettled = Promise.allSettled(Array.from({ length: 4 }, () =>
+      client.callTool({ name: 'status', arguments: { kind: 'job', workspace_id: wsId, job_id: closeJobId, wait_ms: 5000 } })
+    ));
+    await new Promise(resolve => setTimeout(resolve, 120));
+    const t0 = performance.now();
+    const fifth = await client.callTool({
+      name: 'status',
+      arguments: { kind: 'job', workspace_id: wsId, job_id: closeJobId, wait_ms: 5000 }
+    });
+    const fifthElapsed = performance.now() - t0;
+    assert.equal(fifth.isError, undefined);
+    assert.equal(fifth.structuredContent.status, 'running');
+    assert.ok(fifthElapsed < 1500, `Expected 5th waiter to bypass wait queue quickly, took ${fifthElapsed}ms`);
+
+    backendClosed = true;
+    await backend.close();
+    await waitForProcessExit(closePid, 3000);
+    await fourWaitersSettled;
+  }
 });
