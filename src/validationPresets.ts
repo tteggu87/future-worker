@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
 import { terminateProcessTree } from "./bashOps.js";
+import { COMPAT_ENV, resolveCompatEnv } from "./compat.js";
 import type { WorkspaceConfig } from "./config.js";
 import { WorkspaceError, isSubpath, type PathGuard, type Workspace } from "./guard.js";
 import { redactSensitiveText } from "./redact.js";
@@ -141,7 +142,7 @@ function executableIdentity(entry: PresetEntry): { path: string; stat: fs.Stats 
 
 export function loadValidationPresets(
   config: WorkspaceConfig,
-  filename = process.env.FUTURE_WORKER_VALIDATION_PRESETS_FILE ?? process.env.CODEXPRO_VALIDATION_PRESETS_FILE
+  filename = resolveCompatEnv(COMPAT_ENV.VALIDATION_PRESETS_FILE.primary, COMPAT_ENV.VALIDATION_PRESETS_FILE.legacy)
 ): ValidationPreset[] {
   if (!filename || !enabled(config)) return [];
   const bytes = readOperatorFile(config, filename);

@@ -6,6 +6,7 @@ import net from "node:net";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
+import { RESERVED_JOB_BRANCH_PREFIXES } from "../compat.js";
 import type { WorkspaceConfig } from "../config.js";
 import { WorkspaceError, isSubpath, type Workspace } from "../guard.js";
 import {
@@ -32,7 +33,7 @@ export const CODEX_TASK_JOB_ID = /^codex_[A-Za-z0-9_-]{43}$/;
 
 function safeGitBranch(value: string): boolean {
   return /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(value) &&
-    !value.startsWith("refs/") && !value.startsWith("codexpro/") && !value.startsWith("future-worker/") && !value.includes("..") &&
+    !value.startsWith("refs/") && !RESERVED_JOB_BRANCH_PREFIXES.some((prefix) => value.startsWith(prefix)) && !value.includes("..") &&
     value.split("/").every(part => part.length > 0 && !part.startsWith(".") && !part.endsWith(".lock") && !part.endsWith("."));
 }
 

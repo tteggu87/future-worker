@@ -7,6 +7,7 @@ import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { z } from "zod";
 import { terminateProcessTree } from "../bashOps.js";
+import { VM_PROTOCOL_MARKERS } from "../compat.js";
 import type { WorkspaceConfig } from "../config.js";
 import { WorkspaceError, isSubpath, type Workspace } from "../guard.js";
 import {
@@ -28,7 +29,7 @@ const CHECK_RETRY_MS = 5_000;
 const CHECK_TIMEOUT_MS = 5_000;
 const CHECK_EXIT_GRACE_MS = 250;
 const MAX_CHECK_OUTPUT_BYTES = 4096;
-const RUNTIME_DEADLINE_MARKER = "CODEXPRO_VM_DEADLINE\n";
+const RUNTIME_DEADLINE_MARKER = VM_PROTOCOL_MARKERS.DEADLINE;
 const PRESET_ID = /^[a-z][a-z0-9_-]{0,63}$/;
 const MANIFEST_KIND = z.enum(["unittest", "pytest", "ruff", "npm-test", "npm-build", "npm-typecheck", "source-check"]);
 const supportedOverlayVersion = z.union([z.literal(1), z.literal(2)]);
@@ -644,7 +645,7 @@ export class GeminiJobs {
         if (changedPaths && !changedPaths.length) throw new WorkspaceError("Candidate source validation requires changed files.");
         const script = await fsp.readFile(new URL("../../scripts/guest-source-check.py", import.meta.url), "utf8");
         const args = (changedPaths ?? []).map(name => createHash("sha256").update(name).digest("hex")).join(" ");
-        const command = `exec /python/bin/python3 -I -B - ${args} <<'CODEXPRO_SOURCE_CHECK'\n${script}\nCODEXPRO_SOURCE_CHECK`;
+        const command = `exec /python/bin/python3 -I -B - ${args} <<'${VM_PROTOCOL_MARKERS.SOURCE_CHECK_HEREDOC}'\n${script}\n${VM_PROTOCOL_MARKERS.SOURCE_CHECK_HEREDOC}`;
         wire = { ...request, action: { type: "command", command } };
       }
       await fsp.writeFile(path.join(jobDir, "request.json"), JSON.stringify(wire), { flag: "wx", mode: 0o600 });
@@ -667,7 +668,13 @@ export class GeminiJobs {
     return new Promise((resolve) => {
       const child = spawn(this.runner, ["--run", jobDir], {
         cwd: jobDir,
-        env: { ...this.runnerEnv(), ...(bounded ? { CODEXPRO_VM_CONTROL: "1", CODEXPRO_VM_LOG_BYTES: String(stdoutLimit) } : {}) },
+        env: {
+          ...this.runnerEnv(),
+          ...(bounded ? {
+            [VM_PROTOCOL_MARKERS.CONTROL_ENV]: "1",
+            [VM_PROTOCOL_MARKERS.LOG_BYTES_ENV]: String(stdoutLimit)
+          } : {})
+        },
         shell: false,
         stdio: ["pipe", "pipe", "pipe", bounded ? "pipe" : "ignore"],
         detached: true

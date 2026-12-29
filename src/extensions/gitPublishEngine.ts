@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { GIT_AUTH_COMPAT_ENV } from "../compat.js";
 import { fileDigest, inspectFile, readFileImage } from "../fileImages.js";
 import { withFileWriteLocks } from "../fsOps.js";
 import { WorkspaceError, isSubpath, type Workspace } from "../guard.js";
@@ -171,12 +172,12 @@ async function networkOptions(target: GitPublishSettings) {
       if (!resolved || !/^\/[A-Za-z0-9/._+@-]+$/.test(resolved)) continue;
       const stat = await fs.stat(resolved);
       if (!stat.isFile() || (stat.mode & 0o022) || ![0, process.getuid?.()].includes(stat.uid)) continue;
-      args.push("-c", 'credential.helper=!HOME="$CODEXPRO_GIT_AUTH_HOME" ' + resolved + " auth git-credential");
+      args.push("-c", `credential.helper=!HOME="$${GIT_AUTH_COMPAT_ENV}" ` + resolved + " auth git-credential");
       break;
     }
   }
   if (!local && process.platform === "darwin") {
-    args.push("-c", 'credential.helper=!HOME="$CODEXPRO_GIT_AUTH_HOME" /usr/bin/git credential-osxkeychain');
+    args.push("-c", `credential.helper=!HOME="$${GIT_AUTH_COMPAT_ENV}" /usr/bin/git credential-osxkeychain`);
   }
   return args;
 }
@@ -259,7 +260,7 @@ export async function publishAppliedGitJob(options: PublishAppliedGitJobOptions)
         }
         const remoteArgs = await networkOptions(target);
         const network = isolatedGit(dir, { ...env, GIT_OBJECT_DIRECTORY: objects, GIT_ALLOW_PROTOCOL: local ? "file" : "https",
-          GH_CONFIG_DIR: path.join(os.homedir(), ".config", "gh"), CODEXPRO_GIT_AUTH_HOME: os.homedir() });
+          GH_CONFIG_DIR: path.join(os.homedir(), ".config", "gh"), [GIT_AUTH_COMPAT_ENV]: os.homedir() });
         transport = args => network(["--git-dir", bare, ...remoteArgs, ...args], { signal, network: true });
         remoteState = await readRemote();
         if (canReplay && remoteState.get(ref) === previous!.commit_oid) {

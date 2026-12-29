@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { COMPAT_ENV, resolveCompatEnv } from "./compat.js";
 import type { BashMode, WriteMode } from "./config.js";
 import { writePrivateStateFile } from "./extensions/tasksStore.js";
 import type { VisualPreset } from "./visualQa/types.js";
@@ -27,7 +28,7 @@ function expandHome(input: string): string {
 }
 
 export function futureWorkerHome(): string {
-  const customHome = process.env.FUTURE_WORKER_HOME ?? process.env.CODEXPRO_HOME;
+  const customHome = resolveCompatEnv(COMPAT_ENV.HOME.primary, COMPAT_ENV.HOME.legacy);
   return customHome ? path.resolve(expandHome(customHome)) : path.join(os.homedir(), ".future-worker");
 }
 

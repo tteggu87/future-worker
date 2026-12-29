@@ -3,6 +3,7 @@ import { constants } from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { COMPAT_ENV, resolveCompatEnv } from "./compat.js";
 import { WorkspaceError } from "./guard.js";
 
 const MAX_ACTIVE_SEARCHES = 4;
@@ -184,7 +185,7 @@ async function resolveTrustedRipgrepCandidate(
 }
 
 async function operatorRipgrep(roots: readonly string[]): Promise<string> {
-  const configured = nonEmptyEnv(process.env.FUTURE_WORKER_RIPGREP) ?? nonEmptyEnv(process.env.CODEXPRO_GEMINI_RIPGREP);
+  const configured = resolveCompatEnv(COMPAT_ENV.RIPGREP.primary, COMPAT_ENV.RIPGREP.legacy, { trim: true });
   const binName = process.platform === "win32" ? "rg.exe" : "rg";
   const canonicalRoots = await canonicalWorkspaceRoots(roots);
 
