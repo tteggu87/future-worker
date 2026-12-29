@@ -12,6 +12,13 @@ This page preserves working context; it is not canonical runtime truth.
 
 ## Entries
 
+### 2026-12-29 - Phase 1 Step 1.1: deterministic failure-recovery tests for VisualPublisher
+
+- Updated: `test/drive-publisher.test.mjs`, [stabilization & cleanup plan](../../docs/plans/hardening-cleanup-ux-plan.ko.md), [plans index](../../docs/plans/README.md), and [impact summary](../../docs/IMPACT_SUMMARY.md).
+- Summary: Added deterministic in-memory `FakeVisualDrive` unit tests via `VisualPublisherOptions.connect` (no production edits, no network/rclone) covering normal publish + overview/diff/manifest/retention retirement, staging upload failure & `AbortSignal` rollback/`recoverWorkspace()` idempotent cleanup, `committing` journal recovery (pre-write grace window vs. post-write remote pointer detection), and conflict/corruption defenses (`latest.json` tamper, `staging-<runId>` collision, alias hijack, invalid `diffFileName`, duplicate Drive IDs, corrupted `result.json`/`index.json`).
+- Evidence: `node --test test/drive-publisher.test.mjs` passed **4/4**, full `npm test` passed **73/73** (macOS arm64, Node.js v24.14.1), and `repo_docs.py gate --gear full --finalize` passed with 0 errors and 0 warnings.
+- Next check: Execute Phase 1 Step 1.2 (`test/debate-runner.test.mjs`).
+
 ### 2026-12-29 - Phase 0 Codex review hardening (fail-closed blocked-path diff filter, plumbing unborn detection, Windows diff error propagation)
 
 - Updated: `src/gitOps.ts`, `src/gitReview.ts`, `src/tools/git.ts`, `src/extensions/checkpoint.ts`, `test/dev-tools.test.mjs`, [stabilization & cleanup plan](../../docs/plans/hardening-cleanup-ux-plan.ko.md), and [impact summary](../../docs/IMPACT_SUMMARY.md).

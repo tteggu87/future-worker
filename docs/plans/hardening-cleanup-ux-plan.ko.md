@@ -19,7 +19,7 @@ superseded_by: N/A
 
 > **비범위 (Non-goal):** `docs/ROADMAP.md`의 `bashRuntimeStatus`와 Windows native-only Bash 판정 정렬 항목은 별도 설계 결정으로 본 계획 범위에서 제외한다.
 >
-> **Current Next Action:** Phase 1 Step 1.1 — `test/drive-publisher.test.mjs` 작성 (`VisualPublisherOptions.connect` 모의 주입으로 스테이징·커밋 부분 실패 및 `recoverWorkspace()` 복구 경로 검증).
+> **Current Next Action:** Phase 1 Step 1.2 — `test/debate-runner.test.mjs` 작성 (`fake-codex.sh` 모의 실행기로 JSONL 파싱·경로 마스킹·타임아웃 트리 정리·TOCTOU `stamp` 변조 감지 검증).
 
 ---
 
@@ -37,7 +37,7 @@ GitHub Actions `Test` 워크플로우(커밋 `90401a0`, Run #52430408068)에서 
 
 현재 코어(`guard`, `redact`, `bash`, `patch`, `oauth`, `skills`, `guardedRipgrep`)는 테스트 밀도가 높지만, 코드 비중이 큰 옵트인 확장 5개 모듈(총 2,622줄)은 타임아웃·비정상 출력·부분 실패 복구 단위 테스트가 부족하다. Phase 2 분할 전에 **외부 네트워크·실제 Google Drive·실제 Codex API 없이 결정적으로(deterministic) 실행되는 모의 테스트 스위트 4개**를 먼저 구축한다.
 
-### Step 1.1 · `test/drive-publisher.test.mjs` (`src/visualQa/drivePublisher.ts`, 647줄)
+### Step 1.1 (완료) · `test/drive-publisher.test.mjs` (`src/visualQa/drivePublisher.ts`, 647줄)
 - **테스트 전략**: `VisualPublisher` 생성자가 이미 의존성 주입 훅 `options.connect?: ConnectVisualDrive`를 제공하므로, 프로덕션 코드 변경 없이 인메모리 fake `VisualDrive`를 주입해 네트워크·rclone 없이 모든 상태 전이를 검증한다.
 - **필수 시나리오**:
   1. **정상 게시 및 베이스라인 갱신**: `publish()` 성공 후 `baseline()`/`latest()` 반환, `manifest.json` 및 `00-overview-<project>.webp`·`diff-<id>.webp` 업로드 무결성 검증.
