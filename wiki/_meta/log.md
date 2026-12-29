@@ -12,6 +12,13 @@ This page preserves working context; it is not canonical runtime truth.
 
 ## Entries
 
+### 2026-12-29 - Phase 1 Step 1.4: extract builtinWebServer and add deterministic Visual QA server/proxy/readiness tests
+
+- Updated: `src/visualQa/builtinWebServer.ts`, `src/visualQa/builtinWebAdapter.ts`, `test/builtin-web-adapter.test.mjs`, [impact summary](../../docs/IMPACT_SUMMARY.md).
+- Summary: Extracted Playwright-independent static file serving, loopback-restricted proxy, and `waitUntilReady` helpers from `src/visualQa/builtinWebAdapter.ts` into `src/visualQa/builtinWebServer.ts` and added 3 deterministic Playwright-free test suites covering static path/symlink/hardlink/policy isolation, proxy origin/header/CONNECT/upgrade/abort guards, and readiness failure recovery.
+- Evidence: Full `npm test` passed **85/85** (macOS arm64, Node.js v24.14.1) and `repo_docs.py gate --gear full --finalize` passed with 0 errors and 0 warnings.
+- Next check: Execute Milestone 2 (Phase 3 `src/compat.ts` + `geminiProfile` cleanup, and Phase 4 `bin/setup.mjs` UX).
+
 ### 2026-12-29 - Phase 1 Step 1.3: deterministic tests for GeminiCodexTasks, GeminiJobQueue recovery, and publishAppliedGitJob
 
 - Updated: `test/codex-tasks-and-git-publish.test.mjs`, [stabilization & cleanup plan](../../docs/plans/hardening-cleanup-ux-plan.ko.md), [plans index](../../docs/plans/README.md), and [impact summary](../../docs/IMPACT_SUMMARY.md).
