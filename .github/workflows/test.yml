@@ -15,18 +15,25 @@ jobs:
       matrix:
         os: [macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-node@v7.2.0
         with:
           node-version: 24
           cache: npm
-      - run: npm ci
-      - run: npm test
+      - name: Install dependencies
+        timeout-minutes: 3
+        run: npm ci
+      - name: Run build and tests
+        timeout-minutes: 5
+        run: npm test
       - name: Open the macOS launcher with empty input
         if: runner.os == 'macOS'
+        timeout-minutes: 2
         run: bash 'Future Worker.command' < /dev/null
       - name: Open the Windows launcher with empty input
         if: runner.os == 'Windows'
+        timeout-minutes: 2
         shell: cmd
         run: call "Future Worker.bat" <NUL
