@@ -9,16 +9,18 @@ superseded_by: N/A
 
 ## Changed
 
-- **Milestone 3 — Phase 2 Batch A (Core hub one-way DAG decomposition, zero behavior change)**:
-  - **A1 (`bb20c7a`)**: Split `src/tools/workspace.ts` (853 -> 265 lines) into `src/tools/workspaceOpen.ts` (366 lines) and `src/tools/workspaceSearch.ts` (291 lines), preserving 100% public exports (`WorkspaceToolOptions`, `registerWorkspaceTools`).
-  - **A2 (`658a0c9`)**: Split `src/extensions/skillsCatalog.ts` (844 -> 422 lines) into `src/extensions/skillsFrontmatter.ts` (335 lines) and `src/extensions/skillsMatcher.ts` (119 lines), preserving all public exports (`SkillScope`, `SkillManifestEntry`, `SkillCatalogWarning`, `SkillResource`, `LoadedPublishedSkill`, `resolveSkillsDir`, `PublishedSkills`, `loadPublishedSkills`).
-  - **A3 (`fe04e0f`)**: Decomposed `BashJobManager.submit()` in `src/bashJobs.ts` into private `prepareBashJobExecution()` and `spawnManagedBashJob()` helpers (no new files, zero behavior change).
+- **Milestone 3 — Phase 2 Batch B (Extensions one-way DAG decomposition, zero behavior change)**:
+  - **B1 (`ce25b53`)**: Split `src/extensions/geminiDebateRunner.ts` (739 -> 388 lines) into `src/extensions/geminiDebatePrompt.ts` (372 lines), preserving 100% public exports.
+  - **B2 (`3134c44`)**: Split `src/extensions/geminiJobQueue.ts` (805 -> 656 lines) into `src/extensions/geminiJobRecovery.ts` (215 lines), preserving 100% public exports.
+  - **B3 (`2614d61`)**: Split `src/extensions/geminiJobs.ts` (760 -> 506 lines) into `src/extensions/geminiVmProtocol.ts` (279 lines), preserving 100% public exports.
+  - **B4 (`ccc1858`)**: Split `src/extensions/checkpoint.ts` (708 -> 548 lines) into `src/extensions/checkpointMetadata.ts` (179 lines), preserving 100% public exports.
 
-Changed paths (since Milestone 2 push `0b74874`):
+Changed paths (since Milestone 3 Batch A push `97509ca`):
 
-- `src/tools/workspace.ts`, `src/tools/workspaceOpen.ts`, `src/tools/workspaceSearch.ts`
-- `src/extensions/skillsCatalog.ts`, `src/extensions/skillsFrontmatter.ts`, `src/extensions/skillsMatcher.ts`
-- `src/bashJobs.ts`
+- `src/extensions/geminiDebateRunner.ts`, `src/extensions/geminiDebatePrompt.ts`
+- `src/extensions/geminiJobQueue.ts`, `src/extensions/geminiJobRecovery.ts`
+- `src/extensions/geminiJobs.ts`, `src/extensions/geminiVmProtocol.ts`
+- `src/extensions/checkpoint.ts`, `src/extensions/checkpointMetadata.ts`
 - `docs/LAYERS.md`, `docs/repo-map/MODULES.md`, `docs/repo-map/SYMBOL_GRAPH.md`, `docs/IMPACT_SUMMARY.md`, `wiki/_meta/log.md`
 
 ## Checked Not Changed

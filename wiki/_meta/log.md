@@ -12,6 +12,13 @@ This page preserves working context; it is not canonical runtime truth.
 
 ## Entries
 
+### 2026-12-29 - Milestone 3 Batch B: Phase 2 one-way DAG split for debate runner, job queue, VM runner, and checkpoint
+
+- Updated: `src/extensions/{geminiDebateRunner,geminiDebatePrompt,geminiJobQueue,geminiJobRecovery,geminiJobs,geminiVmProtocol,checkpoint,checkpointMetadata}.ts`, [layers](../../docs/LAYERS.md), [module map](../../docs/repo-map/MODULES.md), [symbol graph](../../docs/repo-map/SYMBOL_GRAPH.md), and [impact summary](../../docs/IMPACT_SUMMARY.md).
+- Summary: Completed Phase 2 Batch B with pure structural one-way DAG splits (1 commit per module, 100% public export preservation, 0 external caller/test changes): B1 `geminiDebateRunner.ts` -> `geminiDebatePrompt.ts` (`ce25b53`), B2 `geminiJobQueue.ts` -> `geminiJobRecovery.ts` (`3134c44`), B3 `geminiJobs.ts` -> `geminiVmProtocol.ts` (`2614d61`), and B4 `checkpoint.ts` -> `checkpointMetadata.ts` (`ccc1858`).
+- Evidence: Full `npm test` passed **99/99** after each commit (macOS arm64, Node.js v24.14.1); `repo_docs.py gate --gear full --finalize` passed with 0 errors and 0 warnings.
+- Next check: Execute Milestone 4 (plan completion, final docs/wiki closure, `TZ=UTC npm test`, CI green check, and `FutureWorker-Aside/runtime` sync + safe `demo443` reload).
+
 ### 2026-12-29 - Milestone 3 Batch A: Phase 2 one-way DAG split for workspace, skillsCatalog, and bashJobs
 
 - Updated: `src/tools/{workspace,workspaceOpen,workspaceSearch}.ts`, `src/extensions/{skillsCatalog,skillsFrontmatter,skillsMatcher}.ts`, `src/bashJobs.ts`, [layers](../../docs/LAYERS.md), [module map](../../docs/repo-map/MODULES.md), [symbol graph](../../docs/repo-map/SYMBOL_GRAPH.md), and [impact summary](../../docs/IMPACT_SUMMARY.md).
