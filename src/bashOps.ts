@@ -74,7 +74,7 @@ function windowsTaskkillExecutable(): string {
   return path.win32.join(systemRoot && /^[a-z]:[\\/]/i.test(systemRoot) ? systemRoot : "C:\\Windows", "System32", "taskkill.exe");
 }
 
-async function terminateExpandedWindowsProcessTree(child: ChildProcess): Promise<boolean> {
+export async function terminateExpandedWindowsProcessTree(child: ChildProcess): Promise<boolean> {
   if (!child.pid) return false;
   if (child.exitCode !== null || child.signalCode !== null) return false;
   return new Promise(resolve => {

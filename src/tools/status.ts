@@ -23,11 +23,11 @@ export function registerStatusTool(
   { config, workspaces }: Pick<WorkspaceToolContext, "config" | "workspaces">,
   options: WorkspaceJobBackends
 ): void {
-  const { checkpointStore, visualQa, jobs, tasks } = options;
+  const { checkpointStore, visualQa, jobs, tasks, bashJobs } = options;
   const kinds: StatusKind[] = [];
   if (checkpointStore) kinds.push("checkpoints");
   if (visualQa) kinds.push("visual_qa_latest", "visual_qa_presets");
-  if (visualQa || jobs || tasks) kinds.push("jobs", "job");
+  if (visualQa || jobs || tasks || bashJobs) kinds.push("jobs", "job");
   if (!kinds.length) return;
 
   const checkpointOnly = kinds.length === 1 && kinds[0] === "checkpoints";

@@ -1,9 +1,11 @@
 import { z } from "zod";
 import { invalidateWorkspaceAnalysis } from "../analysis/index.js";
+import { BASH_JOB_ID, type BashJobManager } from "../bashJobs.js";
 import { GEMINI_VM_TIMEOUTS, type GeminiJobs } from "../extensions/geminiJobs.js";
 import { geminiJobStatusSchema } from "../extensions/geminiJobState.js";
 import { CODEX_TASK_JOB_ID, type GeminiCodexTasks } from "../extensions/geminiCodexTasks.js";
 import { VISUAL_JOB_ID, type VisualQa } from "../visualQa/runner.js";
+import { bashJobResult } from "./bash.js";
 import { visualJobResult } from "./visualQa.js";
 import { codexTaskResult } from "./codexTasks.js";
 import { applyGeminiReviewPatch, MAX_GEMINI_PATCH_PATHS } from "../extensions/geminiPatch.js";
@@ -140,18 +142,19 @@ export interface WorkspaceJobBackends {
   jobs?: GeminiJobs;
   tasks?: GeminiCodexTasks;
   visualQa?: VisualQa;
+  bashJobs?: BashJobManager;
   checkpointStore?: CheckpointJournal;
   requestSignal?: AbortSignal;
 }
 
-export function workspaceJobWaitLimit({ visualQa, jobs, tasks }: WorkspaceJobBackends): number {
-  return Math.max(visualQa?.waitLimit ?? 0, jobs?.waitLimit ?? 0, tasks?.waitLimit ?? 0);
+export function workspaceJobWaitLimit({ visualQa, jobs, tasks, bashJobs }: WorkspaceJobBackends): number {
+  return Math.max(visualQa?.waitLimit ?? 0, jobs?.waitLimit ?? 0, tasks?.waitLimit ?? 0, bashJobs?.waitLimit ?? 0);
 }
 
 export function createWorkspaceJobReaders(
   config: WorkspaceToolContext["config"], options: WorkspaceJobBackends
 ) {
-  const { jobs, tasks, visualQa, checkpointStore, requestSignal } = options;
+  const { jobs, tasks, visualQa, bashJobs, checkpointStore, requestSignal } = options;
 
   function list(workspace: Workspace, limit?: number, status?: z.infer<typeof geminiJobStatusSchema>) {
     const tasksAllowed = () => {
@@ -164,12 +167,14 @@ export function createWorkspaceJobReaders(
     };
     const visualQaAllowed = Boolean(visualQa && visualQa.allows(workspace));
     const codexTasksAllowed = Boolean(tasks && tasksAllowed());
-    if (tasks && !visualQa && !codexTasksAllowed) {
+    const bashJobsAllowed = Boolean(bashJobs && tasksAllowed());
+    if (tasks && !visualQa && !bashJobs && !codexTasksAllowed) {
       assertWriteToolAllowed(config, "", workspace, checkpointStore);
     }
     const listedJobTypes = [
       ...(visualQaAllowed ? ["visual_qa"] : []),
-      ...(codexTasksAllowed ? ["codex_task"] : [])
+      ...(codexTasksAllowed ? ["codex_task"] : []),
+      ...(bashJobsAllowed ? ["bash"] : [])
     ];
     const unlistedJobTypes = jobs ? ["vm"] : [];
     if (!listedJobTypes.length) {
@@ -187,7 +192,8 @@ export function createWorkspaceJobReaders(
     const count = limit ?? 10;
     const recent = [
       ...(visualQaAllowed ? visualQa!.recent(workspace, count, status) : []),
-      ...(codexTasksAllowed ? tasks!.recent(workspace, count, status) : [])
+      ...(codexTasksAllowed ? tasks!.recent(workspace, count, status) : []),
+      ...(bashJobsAllowed ? bashJobs!.recent(config, workspace, count, status) : [])
     ]
       .sort((a, b) => b.created_at.localeCompare(a.created_at) || a.job_id.localeCompare(b.job_id))
       .slice(0, count);
@@ -206,6 +212,12 @@ export function createWorkspaceJobReaders(
   }
 
   async function get(workspace: Workspace, jobId: string, wait?: number, signal?: AbortSignal) {
+    if (bashJobs && BASH_JOB_ID.test(jobId)) {
+      const waitMs = wait ? Math.min(wait, bashJobs.waitLimit) : 0;
+      return bashJobResult(waitMs
+        ? await bashJobs.wait(config, workspace, jobId, waitMs, waitSignal(requestSignal, signal))
+        : bashJobs.get(config, workspace, jobId));
+    }
     if (visualQa && VISUAL_JOB_ID.test(jobId)) {
       if (!visualQa.allows(workspace)) throw new WorkspaceError("Visual QA is not enabled for this workspace.");
       const waitMs = wait ? Math.min(wait, visualQa.waitLimit) : 0;
@@ -234,7 +246,7 @@ export function registerWorkspaceJobTool(
   { config, workspaces }: Pick<WorkspaceToolContext, "config" | "workspaces">,
   options: WorkspaceJobBackends
 ): void {
-  const { jobs, tasks, visualQa, checkpointStore } = options;
+  const { jobs, tasks, visualQa, bashJobs, checkpointStore } = options;
   const readers = createWorkspaceJobReaders(config, options);
   const workspace_id = z.string().min(1).describe(WORKSPACE_ID_DESCRIPTION);
   const job_id = z.string().min(16).max(256).optional().describe("Private job ID returned by submission. Required for action='get' and action='cancel'.");
@@ -250,7 +262,9 @@ export function registerWorkspaceJobTool(
       job_id,
       status: geminiJobStatusSchema.optional().describe("With action='list', return only jobs in this state."),
       limit: z.int().min(1).max(20).optional().describe("With action='list', number of recent jobs to return (1-20, default 10)."),
-      wait_ms: visualQa ? clampedJobWait(sharedWaitLimit) : waitMilliseconds(sharedWaitLimit, 15_000)
+      wait_ms: visualQa && !jobs && !tasks && !bashJobs
+        ? clampedJobWait(sharedWaitLimit)
+        : waitMilliseconds(sharedWaitLimit, Math.min(sharedWaitLimit, 25_000))
     }
   }, async (args, signal) => {
     const workspace = workspaces.getWorkspace(args.workspace_id);
@@ -275,6 +289,9 @@ export function registerWorkspaceJobTool(
       return readers.get(workspace, args.job_id, args.wait_ms, signal);
     }
 
+    if (bashJobs && BASH_JOB_ID.test(args.job_id)) {
+      return bashJobResult(await bashJobs.cancel(config, workspace, args.job_id));
+    }
     if (visualQa && VISUAL_JOB_ID.test(args.job_id)) {
       if (!visualQa.allows(workspace)) throw new WorkspaceError("Visual QA is not enabled for this workspace.");
       return visualJobResult(visualQa.cancel(workspace, args.job_id));

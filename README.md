@@ -41,7 +41,7 @@
 | **다중 워크스페이스 & 탐색** | `list_workspaces`, 복합 부트스트랩 `open_workspace`(`include_inspect`·`include_git_status`·`include_git_log`·`read_files`), `tree`, ripgrep 다중 쿼리(`queries[]`)·`include_sha256`·구조화 `search`(`auto`/`text`/`symbol`/`references`/`impact`), 저장소 구조·심볼·의존성 맵 `inspect_workspace` |
 | **정밀 읽기 & 원자적 편집** | 배치·`outline` 모드 `read`, 단일 원자 배치 `apply_patch`(최대 32개 파일 생성·전체 교체·부분 편집 통합, SHA-256 사전 검증), 민감 정보 자동 마스킹 |
 | **안전한 롤백 & Git** | 보호된 쓰기 이력 조회 `status`(`checkpoints`) 및 드라이런 복구 `checkpoint`(`restore`), 통합 `git`(`status`/`diff`/`log`/`impact`), 워크스페이스 스킬 `load_skill` |
-| **단계별 Bash 실행** | 허용된 빌드·테스트·린트·타입체크 명령만 실행하는 **Safe Bash**(`--bash-safe`)와 일반 셸 **Full Bash**(`--bash-full`) — 두 모드 모두 최대 8개 명령 배치(`commands[]`) 지원 |
+| **단계별 Bash 실행** | 허용된 빌드·테스트·린트·타입체크 명령만 실행하는 **Safe Bash**(`--bash-safe`)와 일반 셸 **Full Bash**(`--bash-full`) — 최대 8개 명령 배치(`commands[]`) 및 장시간 명령용 비동기 백그라운드 실행(`background: true`, 최대 10분, `status`/`workspace_job` 연동) 지원 |
 | **Visual QA & Google Drive** | 캡처 실행 `visual_qa`(`run`), 읽기 전용 `status`(`visual_qa_presets`/`visual_qa_latest`/`jobs`/`job`), 작업 취소 `workspace_job`(`cancel`), Playwright `builtin-web`·`command` 어댑터, 콘솔·페이지 오류 및 가로 오버플로 검사, Drive의 전체 요약·변경 비교·개별 캡처 링크 |
 | **운영 & 선택형 확장** | Bearer 인증 `/healthz` + JSONL 진단 로그, 번들 스킬(`skills/visual-qa`, `skills/gemini-frontend-design`), 선택형 Codex Debate · Codex Tasks(+Git Publish) · 격리 VM 검증 |
 

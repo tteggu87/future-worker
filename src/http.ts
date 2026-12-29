@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import metadata from "../package.json" with { type: "json" };
+import { BashJobManager } from "./bashJobs.js";
 import { DEFAULT_BLOCKED_GLOBS, MAX_BASH_TIMEOUT_MS, type BashMode, type WorkspaceConfig } from "./config.js";
 import { DiagnosticsLog } from "./diagnostics.js";
 import { GeminiCodexDebate } from "./extensions/geminiCodexDebate.js";
@@ -17,7 +18,7 @@ import { VisualQa } from "./visualQa/runner.js";
 
 type BaseOptions = Omit<
   Parameters<typeof createFutureWorkerServer>[0],
-  "requestSignal" | "visualQaRunner" | "codexDebate" | "codexTasks" | "vmJobs"
+  "requestSignal" | "visualQaRunner" | "codexDebate" | "codexTasks" | "vmJobs" | "bashJobs"
 >;
 export type StartBackendOptions = BaseOptions & {
   visualQa?: boolean;
@@ -102,6 +103,12 @@ export async function startBackend({
   const visualQaRunner = visualQa
     ? new VisualQa(sharedConfig, (reason, jobId) => diagnostics.record("visual_qa", reason, jobId))
     : undefined;
+  const bashJobs = options.write && (effectiveBashMode !== "off" || Boolean(bashPolicyPath))
+    ? new BashJobManager({
+      resolveBashMode,
+      recordTermination: (info) => diagnostics.record("bash", info.reason)
+    })
+    : undefined;
 
   let vmJobs: GeminiJobs | undefined;
   let codexDebate: GeminiCodexDebate | undefined;
@@ -129,7 +136,7 @@ export async function startBackend({
     }
   } catch (error) {
     await Promise.allSettled([
-      visualQaRunner?.close(),
+      visualQaRunner?.close(), bashJobs?.close(),
       vmJobs?.close(), codexDebate?.close(), codexTasks?.close()
     ]);
     throw error;
@@ -151,6 +158,8 @@ export async function startBackend({
     if (!isAuthorized(req)) {
       return res.status(401).json({ ok: false, error: "Unauthorized" });
     }
+    const liveBashMode = resolveBashMode();
+    bashJobs?.syncPolicy(liveBashMode);
     res.json({
       ok: true,
       name: "Future Worker",
@@ -159,7 +168,7 @@ export async function startBackend({
       workspaces: allowedRoots.length,
       capabilities: {
         write: options.write,
-        bash_mode: resolveBashMode(),
+        bash_mode: liveBashMode,
         bash_policy: Boolean(bashPolicyPath),
         checkpoints: Boolean(options.checkpoints?.length || options.checkpointStore),
         skills: Boolean(options.skillCatalogFile || options.skillsDir),
@@ -172,6 +181,7 @@ export async function startBackend({
       },
       jobs: {
         visual_qa: visualQaRunner ? visualQaRunner.activity() : { queued: 0, running: 0 },
+        ...(bashJobs ? { bash: bashJobs.activity() } : {}),
         ...(codexTasks ? { codex_tasks: codexTasks.activity() } : {}),
         ...(vmJobs ? { vm_execution: vmJobs.readiness() } : {})
       },
@@ -198,11 +208,13 @@ export async function startBackend({
     const request = new AbortController();
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     const liveBashMode = resolveBashMode();
+    bashJobs?.syncPolicy(liveBashMode);
     const mcp = createFutureWorkerServer({
       ...options,
       bashMode: liveBashMode,
       bashFull: liveBashMode === "full",
       skillsDir: resolvedSkillsDir,
+      bashJobs,
       visualQaRunner,
       codexDebate,
       codexTasks,
@@ -244,7 +256,7 @@ export async function startBackend({
     await once(listener, "listening");
   } catch (error) {
     await Promise.allSettled([
-      visualQaRunner?.close(),
+      visualQaRunner?.close(), bashJobs?.close(),
       vmJobs?.close(), codexDebate?.close(), codexTasks?.close(), onClose?.()
     ]);
     throw error;
@@ -265,7 +277,7 @@ export async function startBackend({
         listener.closeAllConnections();
       });
       const settled = await Promise.allSettled([
-        quiet, visualQaRunner?.close(),
+        quiet, visualQaRunner?.close(), bashJobs?.close(),
         vmJobs?.close(), codexDebate?.close(), codexTasks?.close(), onClose?.()
       ]);
       const failed = settled.find((item): item is PromiseRejectedResult => item.status === "rejected");

@@ -4,6 +4,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import metadata from "../package.json" with { type: "json" };
 import { DEFAULT_ANALYSIS_LIMITS } from "./analysis/types.js";
+import type { BashJobManager } from "./bashJobs.js";
 import { readScanLimit, DEFAULT_BLOCKED_GLOBS, MAX_BASH_TIMEOUT_MS, type BashMode, type CheckpointConfig, type WorkspaceConfig } from "./config.js";
 import { createWorkspaceCheckpoints } from "./extensions/checkpoint.js";
 import type { GeminiCodexDebate } from "./extensions/geminiCodexDebate.js";
@@ -48,6 +49,7 @@ export interface ServerOptions {
   workspaceRegistry?: WorkspaceRegistry;
   requestSignal?: AbortSignal;
   recordBashTermination?: BashTerminationObserver;
+  bashJobs?: BashJobManager;
   visualQaRunner?: VisualQa;
   visualQaRoots?: readonly string[];
   codexDebate?: GeminiCodexDebate;
@@ -136,7 +138,7 @@ export function createFutureWorkerServer(options: ServerOptions): McpServer {
     instructions: [
       "Use list_workspaces to find available workspace IDs and permissions. Use open_workspace (optionally with include_inspect, include_git_status, include_git_log, and read_files) to gather repository context in one call, and tree, search (supports queries[] and include_sha256), inspect_workspace, and git to explore.",
       "Use read with path or files. Large previews sample head, middle and tail. Focus with around_line, ranges or mode (lines, outline, overview, head, middle, tail). Use apply_patch with changes for file creation (expected_sha256: null + content), full replacement (expected_sha256 + content), or partial edits (expected_sha256 + edits) across up to 32 files in one atomic call.",
-      "When bash is enabled, pass commands (up to 8 ordered commands) to run build, test, and verification steps in one call.",
+      "When bash is enabled, pass commands (up to 8 ordered commands) for quick batches, or background=true on a single command for long-running builds/tests (up to 10 min; poll with status kind='job' and cancel with workspace_job).",
       "If status is available, use its supported kinds for read-only lookup: checkpoints, visual_qa_latest, visual_qa_presets, jobs, and job.",
       "Use checkpoint with action='restore' (dry_run first) to roll back protected writes, visual_qa with action='run' and a preset to capture and publish screenshots to Google Drive, and workspace_job with action='cancel' to cancel background jobs."
     ].join(" ")
@@ -211,14 +213,18 @@ export function createFutureWorkerServer(options: ServerOptions): McpServer {
     registerCheckpointTools(register, config, workspaces, checkpointStore);
   }
 
+  const activeBashJobs = options.bashJobs && (effectiveBashMode !== "off" || options.bashJobs.hasJobs())
+    ? options.bashJobs
+    : undefined;
+
   if (effectiveBashMode !== "off") {
-    registerBashTool(register, toolCtx, options.requestSignal, options.recordBashTermination);
+    registerBashTool(register, toolCtx, options.requestSignal, options.recordBashTermination, activeBashJobs);
   }
 
   const visualQaRunner = options.visualQaRunner;
   const codexTasks = options.write ? options.codexTasks : undefined;
   const vmJobs = options.vmJobs;
-  const registerUnifiedJobTool = Boolean(vmJobs || codexTasks || (visualQaRunner && !options.hasExternalJobPolling));
+  const registerUnifiedJobTool = Boolean(vmJobs || codexTasks || activeBashJobs || (visualQaRunner && !options.hasExternalJobPolling));
 
   if (options.codexDebate) {
     registerGeminiDebateTools(register, workspaces, options.codexDebate, options.requestSignal);
@@ -240,6 +246,7 @@ export function createFutureWorkerServer(options: ServerOptions): McpServer {
     jobs: vmJobs,
     tasks: codexTasks,
     visualQa: visualQaRunner,
+    bashJobs: activeBashJobs,
     checkpointStore,
     requestSignal: options.requestSignal
   };

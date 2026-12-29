@@ -12,6 +12,13 @@ This page preserves working context; it is not canonical runtime truth.
 
 ## Entries
 
+### 2026-12-29 - In-memory async background Bash (BashJobManager) with Wait-Then-Detach and policy kill switch
+
+- Updated: [current state](../../docs/CURRENT_STATE.md), [layers](../../docs/LAYERS.md), [module map](../../docs/repo-map/MODULES.md), [symbol graph](../../docs/repo-map/SYMBOL_GRAPH.md), [impact summary](../../docs/IMPACT_SUMMARY.md), [README](../../README.md), [English README](../../README.en.md), `src/bashJobs.ts`, `src/bashOps.ts`, `src/http.ts`, `src/mcp.ts`, `src/tools/{bash,geminiJobs,status}.ts`, and `test/{bash-jobs,smoke}.test.mjs`.
+- Summary: Implemented in-memory `BashJobManager` (`src/bashJobs.ts`) integrated into existing `bash`, `status`, and `workspace_job` tools (0 new tools), incorporating `codex_debate` review hardening (per-root full-Bash `allowedUnderSafe` policy alignment, owned Head+Tail buffers with raw UTF-8 newline seam snapping, synchronous `cwd` directory validation, pre-spawn abort guard, and fault-isolated telemetry reporting).
+- Evidence: Host `npm test` passed **66/66** tests (macOS arm64, Node.js v24.14.1) and `repo_docs.py gate --gear full --finalize` passed with 0 errors and 0 warnings.
+- Next check: Continue [roadmap](../../docs/ROADMAP.md) priorities.
+
 ### 2026-12-29 - MCP tool description, schema UX polish, and codex_debate default wait
 
 - Updated: [impact summary](../../docs/IMPACT_SUMMARY.md), `src/tools/{files,workspace,visualQa,checkpoint,geminiJobs,jobWait,debate,status}.ts`, and `test/optin-extensions.test.mjs`.

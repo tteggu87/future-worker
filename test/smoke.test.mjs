@@ -129,7 +129,7 @@ test('write tools require explicit opt-in and native image tools are unavailable
 
 test('writable workspace rejects stale edits and supports full Bash', async () => {
   await withWorkspace({ write: true, bashFull: true }, async ({ client, root }) => {
-    assert.deepEqual(await toolNames(client), [...readTools, ...writeTools, 'bash'].sort());
+    assert.deepEqual(await toolNames(client), [...readTools, ...writeTools, 'bash', 'status', 'workspace_job'].sort());
     const workspace_id = await workspaceId(client);
     const read = await call(client, 'read', { workspace_id, path: 'sample.txt' });
     const patchArguments = {

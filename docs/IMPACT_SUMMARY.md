@@ -9,32 +9,35 @@ superseded_by: N/A
 
 ## Changed
 
-- **Tool schema and description UX polish (5 improvements)**:
-  - **`apply_patch` (`src/tools/files.ts`)**: Added a 1-line JSON example covering create/replace/edit in `changes` and emphasized explicit `expected_sha256: null (do not omit)` for new files.
-  - **`open_workspace` (`src/tools/workspace.ts`)**: Documented that `read_files` returns previews and full-file `sha256` ready for `apply_patch`.
-  - **`visual_qa` (`src/tools/visualQa.ts`)**: Added missing descriptions for `preset`, `shots`, `routes`, `force_build`, and `operation_id` (including the 8–128 char idempotency format).
-  - **CQRS action-first descriptions (`src/tools/checkpoint.ts`, `src/tools/visualQa.ts`, `src/tools/geminiJobs.ts`)**: Led descriptions and action enums with the primary mutating/run/cancel actions (`restore`, `run`, `cancel`) and steered read-only queries to `status`.
-  - **`codex_debate` default wait & `status` boundary (`src/tools/jobWait.ts`, `src/tools/debate.ts`, `src/tools/status.ts`)**: Defaulted omitted `wait_ms` on `codex_debate` and `get_codex_debate` to `debate.waitLimit` (`45_000` ms, with `wait_ms: 0` for immediate return) and noted `get_codex_debate` in `status` when `codex_debate` is enabled.
-  - Added schema and behavioral tests in `test/optin-extensions.test.mjs`.
+- **In-memory async background Bash (`src/bashJobs.ts`, `src/bashOps.ts`, `src/http.ts`, `src/mcp.ts`, `src/tools/bash.ts`, `src/tools/geminiJobs.ts`, `src/tools/status.ts`)**:
+  - Added `BashJobManager` (`src/bashJobs.ts`) with Wait-Then-Detach (`wait_ms` default 25s, max 45s), up to 10-minute `timeout_ms`, max 3 concurrent jobs, 30-minute/30-job retention, `operation_id` idempotency, `last_output_ms_ago` hang visibility, owned Head 4 KiB + Rolling Tail 28 KiB per-stream ring buffers with raw UTF-8 newline seam snapping and 32 MiB runaway cap, synchronous `cwd` directory validation, pre-spawn abort guard, and live `bash-policy` kill switch (`full -> safe` preserving per-root full workspaces, `any -> off` cancelling all running jobs).
+  - Wired `bash` (`background`, `wait_ms`, `operation_id`), read-only `status` (`jobs`/`job` with `bash_*` IDs), `workspace_job` (`cancel` with `bash_*` IDs), and `/healthz` (`jobs.bash`) without adding any new MCP tools.
+  - Exported `terminateExpandedWindowsProcessTree` from `src/bashOps.ts` for shared Windows process-tree cleanup.
+  - Added end-to-end integration and policy kill-switch tests in `test/bash-jobs.test.mjs` and updated `test/smoke.test.mjs`, READMEs, and Repo Docs surfaces.
 
-Changed paths (working tree over base commit `277d62a4335f6be4ba3c536804699bfe0f2de204`):
+Changed paths (working tree over base commit `afa256a2b1b907e67c81ffc968fafaf886c8b8a6`):
 
+- `README.en.md`
+- `README.md`
+- `docs/CURRENT_STATE.md`
 - `docs/IMPACT_SUMMARY.md`
+- `docs/LAYERS.md`
+- `docs/repo-map/MODULES.md`
 - `docs/repo-map/SYMBOL_GRAPH.md`
-- `src/tools/checkpoint.ts`
-- `src/tools/debate.ts`
-- `src/tools/files.ts`
+- `src/bashJobs.ts`
+- `src/bashOps.ts`
+- `src/http.ts`
+- `src/mcp.ts`
+- `src/tools/bash.ts`
 - `src/tools/geminiJobs.ts`
-- `src/tools/jobWait.ts`
 - `src/tools/status.ts`
-- `src/tools/visualQa.ts`
-- `src/tools/workspace.ts`
-- `test/optin-extensions.test.mjs`
+- `test/bash-jobs.test.mjs`
+- `test/smoke.test.mjs`
 - `wiki/_meta/log.md`
 
 ## Checked Not Changed
 
-- `package.json`, `package-lock.json`, `bin/*`, `gateway/*`, `SECURITY.md`, `src/guard.ts`, and `src/extensions/*`: no runtime security, OAuth, or dependency changes.
+- `package.json`, `package-lock.json`, `bin/*`, `gateway/*`, `SECURITY.md`, and `src/guard.ts`: no new dependencies, OAuth/state boundary changes, or SQLite job persistence added.
 
 ## Remaining Legacy
 
@@ -47,9 +50,10 @@ Changed paths (working tree over base commit `277d62a4335f6be4ba3c536804699bfe0f
 
 ## New Terms Or Contracts
 
-- `codex_debate` / `get_codex_debate` `wait_ms`: defaults to `debate.waitLimit` (`45_000` ms) when omitted; pass `0` to return immediately.
+- `bash` (`background: true`, `wait_ms`, `operation_id`): Wait-Then-Detach async execution up to 10 minutes (`bash_*` job IDs).
+- `status` (`kind='jobs'` / `kind='job'`) and `workspace_job` (`action='cancel'`): dispatch `bash_*` job IDs to `BashJobManager` with workspace isolation and live `bash-policy` enforcement.
 
 ## Validator Summary
 
-- Host verification (2026-12-29, macOS arm64, Node.js v24.14.1): `npm test` (`npm run build && node --test`) passed **64/64** tests (0 failed).
+- Host verification (2026-12-29, macOS arm64, Node.js v24.14.1): `npm test` (`npm run build && node --test`) passed **66/66** tests (0 failed), including `test/bash-jobs.test.mjs`.
 - Repo Docs CLI checks (`repo_docs.py impact`, `repo_docs.py drift`, `repo_docs.py gate --gear full --finalize`, `repo_docs.py gate --verify-finalized`) passed with 0 errors and 0 warnings; receipt recorded in `state/repo_docs_finalize.json`.

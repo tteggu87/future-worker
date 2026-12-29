@@ -19,12 +19,12 @@ superseded_by: N/A
 - `bin/`: CLI parsing, instance settings (`bin/instance.mjs`), interactive setup (`bin/setup.mjs`), Tailscale ingress (`bin/tailscale.mjs`), and visual QA init (`bin/visualQaInit.mjs`).
 - `gateway/`: OAuth 2.0 / PKCE authorization and SQLite token/client state (`gateway/gemini.mjs`, `gateway/state.mjs`, `gateway/windows-state.mjs`).
 - `src/`: TypeScript core compiled to `dist/` via `npm run build` (`tsc -p tsconfig.json`):
-  - Core guard, search, and Bash modules: `guard.ts`, `redact.ts`, `runtimePolicy.ts`, `guardedRipgrep.ts`, `searchOps.ts`, `bashPolicy.ts`, `bashEnv.ts`, `bashOps.ts` (strict DAG `bashPolicy` <- `bashEnv` <- `bashOps`, with `bashOps.ts` re-exporting public policy/env helpers).
+  - Core guard, search, and Bash modules: `guard.ts`, `redact.ts`, `runtimePolicy.ts`, `guardedRipgrep.ts`, `searchOps.ts`, `bashPolicy.ts`, `bashEnv.ts`, `bashOps.ts`, `bashJobs.ts` (strict DAG `bashPolicy` <- `bashEnv` <- `bashOps` <- `bashJobs`, with `bashOps.ts` re-exporting public policy/env helpers).
   - `src/tools/`: MCP tool handlers (`workspace`, `files`, `batchRead`, `readViews`, `bash`, `git`, `gitImpact`, `status`, `checkpoint`, `visualQa`, `geminiJobs`, `codexTasks`, `debate`).
   - `src/extensions/`: stateful extensions including published skills catalog (`skillsCatalog.ts`), protected mutation checkpoints (`checkpoint.ts`), async job queue (`geminiJobQueue.ts`, `geminiJobs.ts`), and git publication (`gitPublication.ts`).
   - `src/analysis/`: repository structure, manifest classification (`classify.ts`), importance ranking (`rank.ts`), symbol extraction, dependency graph, and impact analysis.
   - `src/visualQa/`: screenshot capture adapters, WebP overview/diff generation, and Google Drive publisher.
-- `test/` and `gateway/*.test.mjs`: Node built-in test runner (`npm test` -> `npm run build && node --test`), including `test/guarded-ripgrep.test.mjs`.
+- `test/` and `gateway/*.test.mjs`: Node built-in test runner (`npm test` -> `npm run build && node --test`), including `test/guarded-ripgrep.test.mjs` and `test/bash-jobs.test.mjs`.
 
 ## Current Truth
 
@@ -41,7 +41,7 @@ superseded_by: N/A
   - Standalone `write` is retired in favor of unified atomic `apply_patch` (`changes[]` mixes file creation with `expected_sha256: null` + `content`, full replacement with `expected_sha256` + `content`, and partial edits with `expected_sha256` + `edits` across up to 32 files under one checkpoint).
   - `open_workspace` supports one-shot compound bootstrap via `include_inspect` (`summary`/`full`), `include_git_status`, `include_git_log` (`1..10`), and `read_files` (up to 16 files).
   - `search` supports multi-query batches (`queries[]`, 1..5 queries) and optional `include_sha256: true` (full-file SHA-256 and line endings for up to 8 matched files).
-  - `bash` supports ordered `commands[]` batches (up to 8 commands, stopping on first failure) in both Safe Bash and Full Bash modes.
+  - `bash` supports ordered `commands[]` batches (up to 8 commands, stopping on first failure) and in-memory async background execution (`background: true`, Wait-Then-Detach with default 25s `wait_ms` up to 45s, max 10 min `timeout_ms`, Head 4 KiB + Tail 28 KiB per-stream ring buffer, 32 MiB observed cap, `last_output_ms_ago`, `operation_id` idempotency, max 3 concurrent jobs, and dynamic `bash-policy` kill switch) in both Safe Bash and Full Bash modes; background `bash_*` jobs are queried via read-only `status` (`jobs`/`job`) and cancelled via `workspace_job` (`cancel`).
   - `codex_debate` / `get_codex_debate` raise `wait_ms` up to `45_000` ms (`CODEX_DEBATE_WAIT_MAX_MS`, `GEMINI_MAX_WAIT_MS = 45_000`) to cut polling turns while staying within the gateway request timeout.
 - Published skills are loaded via `--skills-dir` and/or `--skills-config` in `src/extensions/skillsCatalog.ts` with hot-reload signature caching, secret scanning (`src/redact.ts`), and path segment validation (`SAFE_SEGMENT` permits leading `_` such as `_meta`).
 - Protected file mutations record rollback checkpoints when `--checkpoint-dir` is enabled. The read-only `status` tool exposes the kinds supported by the enabled checkpoint, Visual QA, VM job, and Codex task backends. Existing read actions remain available for compatibility.
