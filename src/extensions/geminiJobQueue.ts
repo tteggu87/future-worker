@@ -8,15 +8,15 @@ import { WorkspaceError, isSubpath, workspaceIdForRoot, type Workspace } from ".
 import { pathRedactions, redactPathsInText } from "../pathLabels.js";
 import { redactSensitiveText } from "../redact.js";
 import { takeGeminiSnapshot } from "./geminiSnapshot.js";
-import { syncPrivateStateDirectory, taskStateDirectory } from "./tasksStore.js";
+import { taskStateDirectory } from "./tasksStore.js";
 import { finishGeminiRecord, GEMINI_JOB_ID, geminiJobStageSchema, geminiJobSummary, GeminiJobState, type GeminiJobRecord, type GeminiJobResult } from "./geminiJobState.js";
+import { GeminiJobRecovery, type GeminiJobCompletion, type GeminiJobErrorReporter } from "./geminiJobRecovery.js";
 
 const MAX_WAITING = 4;
 const MAX_WAIT_GROUPS = 8;
 const MAX_WAITERS_PER_JOB = 4;
 const SNAPSHOT_TIMEOUT_MS = 40_000;
 const RETENTION_SWEEP_MS = 60_000;
-const HOST_RECOVERY_DELAYS_MS = [5_000, 15_000, 30_000] as const;
 export const MAX_SERIALIZED_OUTPUT_TEXT = 128 * 1024;
 const MAX_SERIALIZED_MESSAGE = 4 * 1024;
 const TRUNCATED_OUTPUT = "\n[output truncated]";
@@ -24,13 +24,9 @@ export const GEMINI_OPERATION_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{7,127}$/;
 export const GEMINI_DEFAULT_WAIT_MS = 5_000;
 export const GEMINI_MAX_WAIT_MS = 45_000;
 export { GEMINI_JOB_ID, readGeminiPrivateFile, type GeminiJobResult } from "./geminiJobState.js";
+export type { GeminiJobCompletion, GeminiJobErrorReporter } from "./geminiJobRecovery.js";
 
 let waitGroupCount = 0;
-
-export type GeminiJobCompletion = Pick<GeminiJobResult, "exit_code" | "stderr" | "message" | "output_truncated" | "cleanup_failed"> & {
-  status: Exclude<GeminiJobResult["status"], "queued" | "running">;
-};
-export type GeminiJobErrorReporter = (reason: "state_write_failed" | "cleanup_failed" | "interrupted", jobId?: string) => void;
 
 type SnapshotSelection = Parameters<typeof takeGeminiSnapshot>[4];
 type LegacyReplay = { duplicate: true; reason: "legacy_result_unavailable" };
@@ -94,13 +90,6 @@ interface Job<Request> {
   snapshotPaths?: string[];
   abort: AbortController;
   cancellationRequested?: true;
-}
-
-interface PendingHostJob {
-  record: GeminiJobRecord;
-  scratch?: string;
-  attempt: number;
-  nextAttemptAt: number;
 }
 
 const hash = (value: string) => createHash("sha256").update(value, "utf8").digest("hex");
@@ -173,17 +162,12 @@ export class GeminiJobQueue<Request, Output extends object> {
   readonly directory: string;
   readonly waitLimit: number;
   private readonly store: GeminiJobState;
+  private readonly recovery: GeminiJobRecovery;
   private readonly jobs = new Map<string, Job<Request>>();
   private readonly undurable = new Map<string, GeminiJobRecord>();
-  private readonly scratchJobs = new Set<string>();
   private readonly waiters = new Map<string, Set<() => void>>();
-  private readonly pendingHostJobs = new Map<string, PendingHostJob>();
-  private readonly hostRecoveryAbort = new AbortController();
   private readonly sweep: NodeJS.Timeout;
   private active?: Promise<void>;
-  private recoveringScratch?: Promise<void>;
-  private hostRecoveryTimer?: NodeJS.Timeout;
-  private hostRecoveryInFlight?: Promise<void>;
   private closing?: Promise<void>;
   private stopping = false;
   private blocked = false;
@@ -195,24 +179,21 @@ export class GeminiJobQueue<Request, Output extends object> {
     const state = geminiPrivatePath(backend.statePath, config.allowedRoots, unavailable);
     this.directory = taskStateDirectory(state, config.allowedRoots);
     this.store = new GeminiJobState(this.directory, config.allowedRoots, unavailable);
+    this.recovery = new GeminiJobRecovery(this.directory, this.store, {
+      recoverHost: backend.recoverHost ? (record, signal) => backend.recoverHost!(record, signal) : undefined,
+      completedRecord: (record, completion, jobDir) => this.completedRecord(record, completion, jobDir),
+      unavailable,
+      isStopping: () => this.stopping,
+      onBlocked: () => { this.blocked = true; },
+      onStorageFailed: () => this.storageFailed(),
+      report: (reason, jobId) => this.report(reason, jobId),
+      wakeWaiters: (jobId) => this.wakeWaiters(jobId),
+      deleteActiveJob: (jobId) => { this.jobs.delete(jobId); },
+      onPrune: () => this.prune(),
+      onDrain: () => this.drain()
+    });
     try {
-      const scratch = this.scratchEntries();
-      for (const id of scratch.keys()) this.scratchJobs.add(id);
-      const pending = this.store.recoverable();
-      if (backend.recoverHost && pending.length) {
-        this.recoveringScratch = this.recoverHostJobs(pending, scratch);
-      } else {
-        for (const record of pending) this.recordInterrupted(record, scratch.has(record.result.job_id));
-        this.store.prune(Date.now(), this.scratchJobs);
-        if (scratch.size) this.recoveringScratch = this.recoverScratch(scratch);
-      }
-      if (this.recoveringScratch) {
-        this.recoveringScratch = this.recoveringScratch.finally(() => {
-          this.recoveringScratch = undefined;
-          this.prune();
-          this.scheduleHostRecovery();
-        });
-      }
+      this.recovery.startInitialRecovery();
     } catch {
       this.report("state_write_failed");
       this.store.close();
@@ -222,7 +203,7 @@ export class GeminiJobQueue<Request, Output extends object> {
   }
 
   isClosed(): boolean {
-    return this.stopping || this.blocked || this.recoveringScratch !== undefined;
+    return this.stopping || this.blocked || this.recovery.isRecovering();
   }
 
   activity(): { queued: number; running: number } {
@@ -231,87 +212,9 @@ export class GeminiJobQueue<Request, Output extends object> {
       const status = job.record.result.status;
       if (status === "queued" || status === "running") counts[status]++;
     }
-    if (this.active && !counts.running && !this.pendingHostJobs.size) counts.running = 1;
-    return { queued: counts.queued, running: counts.running + this.pendingHostJobs.size };
-  }
-
-  private scratchEntries(): Map<string, string> {
-    const entries = new Map<string, string>();
-    for (const name of fs.readdirSync(this.directory)) {
-      if (!name.startsWith("job-")) continue;
-      const id = name.slice(4);
-      if (GEMINI_JOB_ID.test(id)) entries.set(id, path.join(this.directory, name));
-      else if (/^[A-Za-z0-9]{6}$/.test(id)) {
-        this.blocked = true;
-        this.report("cleanup_failed");
-      }
-    }
-    return entries;
-  }
-
-  private recordInterrupted(record: GeminiJobRecord, scratchExists: boolean): void {
-    this.store.save(finishGeminiRecord(record, {
-      ...record.result, status: "failed", reason: "interrupted",
-      message: "The server stopped before recording a final result. The job will not be rerun automatically.",
-      ...(scratchExists && { cleanup_failed: true })
-    }));
-    this.report("interrupted", record.result.job_id);
-    this.wakeWaiters(record.result.job_id);
-  }
-
-  private async recoverHostJobs(records: GeminiJobRecord[], scratch: ReadonlyMap<string, string>): Promise<void> {
-    const cleanable = new Map(scratch);
-    for (const record of records) {
-      if (this.stopping) return;
-      const id = record.result.job_id;
-      const directory = scratch.get(id);
-      const outcome = await this.reconcileHostJob(record, directory);
-      if (outcome !== "terminal") cleanable.delete(id);
-      if (outcome === "retry") this.deferHostCompletion(record, directory);
-    }
-    await this.recoverScratch(cleanable);
-  }
-
-  private async reconcileHostJob(record: GeminiJobRecord, scratch?: string): Promise<"terminal" | "retry" | "state-failed"> {
-    let completion: GeminiJobCompletion | undefined;
-    try {
-      if (record.startedAt !== undefined) completion = await this.backend.recoverHost?.(record, this.hostRecoveryAbort.signal);
-    } catch {
-      return "retry";
-    }
-    try {
-      if (completion) {
-        this.store.save(this.completedRecord(record, completion, scratch));
-        this.wakeWaiters(record.result.job_id);
-      } else {
-        this.recordInterrupted(record, scratch !== undefined);
-      }
-      return "terminal";
-    } catch {
-      this.storageFailed();
-      return "state-failed";
-    }
-  }
-
-  private async recoverScratch(entries: ReadonlyMap<string, string>): Promise<void> {
-    for (const [id, scratch] of entries) {
-      try {
-        if (!this.store.finishedForCleanup(id)) throw this.unavailable();
-        const info = await fsp.lstat(scratch);
-        const posix = typeof process.getuid === "function";
-        if (!info.isDirectory() || (posix && (info.uid !== process.getuid!() || (info.mode & 0o077)))) throw this.unavailable();
-        await this.removeScratch(id, scratch);
-      } catch {
-        this.blocked = true;
-        this.report("cleanup_failed", id);
-      }
-    }
-  }
-
-  private async removeScratch(id: string, scratch: string): Promise<void> {
-    await fsp.rm(scratch, { recursive: true, force: true });
-    syncPrivateStateDirectory(this.directory);
-    this.scratchJobs.delete(id);
+    const pending = this.recovery.pendingHostJobs.size;
+    if (this.active && !counts.running && !pending) counts.running = 1;
+    return { queued: counts.queued, running: counts.running + pending };
   }
 
   assertWorkspace(workspace: Workspace): void {
@@ -360,7 +263,7 @@ export class GeminiJobQueue<Request, Output extends object> {
       return { ...this.response(current), duplicate: true };
     }
     if (this.isClosed() || !this.backend.ready()) throw this.unavailable();
-    if (this.workspaceHasPendingPublication(workspace.id)) {
+    if (this.recovery.workspaceHasPendingPublication(workspace.id)) {
       throw new WorkspaceError("This workspace has a publication awaiting journal reconciliation.");
     }
     this.backend.validateNew?.(request);
@@ -483,14 +386,12 @@ export class GeminiJobQueue<Request, Output extends object> {
 
   private async stop(): Promise<void> {
     clearInterval(this.sweep);
-    clearTimeout(this.hostRecoveryTimer);
-    this.hostRecoveryAbort.abort();
+    this.recovery.abort();
     for (const job of this.jobs.values()) this.abortJob(job);
     for (const jobId of this.waiters.keys()) this.wakeWaiters(jobId);
     try {
       await this.active;
-      await this.recoveringScratch;
-      await this.hostRecoveryInFlight;
+      await this.recovery.waitForIdle();
     } finally {
       this.store.close();
     }
@@ -517,7 +418,7 @@ export class GeminiJobQueue<Request, Output extends object> {
     const { createdAt, startedAt } = record;
     const now = Date.now();
     if (!job) {
-      if (startedAt !== undefined && this.pendingHostJobs.has(record.result.job_id)) {
+      if (startedAt !== undefined && this.recovery.pendingHostJobs.has(record.result.job_id)) {
         return { running_elapsed_ms: Math.max(0, now - startedAt) };
       }
       return;
@@ -537,7 +438,7 @@ export class GeminiJobQueue<Request, Output extends object> {
   private withLiveProgress(record: GeminiJobRecord): GeminiJobRecord {
     if (record.finishedAt !== undefined) return record;
     const { job_id } = record.result;
-    return this.jobs.get(job_id)?.record ?? this.pendingHostJobs.get(job_id)?.record ?? record;
+    return this.jobs.get(job_id)?.record ?? this.recovery.pendingHostJobs.get(job_id)?.record ?? record;
   }
 
   private find(workspace: Workspace, jobId: string): GeminiJobRecord {
@@ -568,7 +469,7 @@ export class GeminiJobQueue<Request, Output extends object> {
       }
     }
     try {
-      this.store.prune(now, this.scratchJobs);
+      this.store.prune(now, this.recovery.scratchJobs);
     } catch {
       this.storageFailed();
     }
@@ -604,7 +505,7 @@ export class GeminiJobQueue<Request, Output extends object> {
     if (this.isClosed() || this.active) return;
     this.prune();
     const job = [...this.jobs.values()].find(candidate => candidate.record.result.status === "queued" &&
-      !this.workspaceHasPendingPublication(candidate.workspace.id));
+      !this.recovery.workspaceHasPendingPublication(candidate.workspace.id));
     if (!job || this.isClosed()) return;
     const running: GeminiJobRecord = {
       ...job.record, result: { ...job.record.result, status: "running" }, startedAt: Math.max(Date.now(), job.record.createdAt)
@@ -682,55 +583,6 @@ export class GeminiJobQueue<Request, Output extends object> {
     }
   }
 
-  private workspaceHasPendingPublication(workspaceId: string): boolean {
-    return [...this.pendingHostJobs.values()].some(job => job.record.result.workspace_id === workspaceId);
-  }
-
-  private deferHostCompletion(record: GeminiJobRecord, scratch?: string): void {
-    const id = record.result.job_id;
-    const pending = {
-      ...record,
-      result: { ...record.result, message: "Publication confirmation is pending journal reconciliation." }
-    };
-    this.jobs.delete(id);
-    this.pendingHostJobs.set(id, { record: pending, scratch, attempt: 0, nextAttemptAt: Date.now() + HOST_RECOVERY_DELAYS_MS[0] });
-    try {
-      this.store.save(pending);
-    } catch {
-      this.report("state_write_failed", id);
-    }
-    this.wakeWaiters(id);
-    this.scheduleHostRecovery();
-  }
-
-  private scheduleHostRecovery(): void {
-    clearTimeout(this.hostRecoveryTimer);
-    if (this.stopping || this.recoveringScratch || this.hostRecoveryInFlight || !this.pendingHostJobs.size) return;
-    const next = [...this.pendingHostJobs.values()].reduce((earliest, candidate) =>
-      candidate.nextAttemptAt < earliest.nextAttemptAt ? candidate : earliest);
-    this.hostRecoveryTimer = setTimeout(() => {
-      if (this.stopping) return;
-      this.hostRecoveryInFlight = this.retryHostRecovery(next).finally(() => {
-        this.hostRecoveryInFlight = undefined;
-        this.scheduleHostRecovery();
-        this.drain();
-      });
-    }, Math.max(0, next.nextAttemptAt - Date.now())).unref();
-  }
-
-  private async retryHostRecovery(pending: PendingHostJob): Promise<void> {
-    const { record, scratch } = pending;
-    const id = record.result.job_id;
-    const outcome = await this.reconcileHostJob(record, scratch);
-    if (outcome === "retry") {
-      pending.attempt = Math.min(pending.attempt + 1, HOST_RECOVERY_DELAYS_MS.length - 1);
-      pending.nextAttemptAt = Date.now() + HOST_RECOVERY_DELAYS_MS[pending.attempt]!;
-      return;
-    }
-    if (outcome === "terminal" && scratch) await this.recoverScratch(new Map([[id, scratch]]));
-    this.pendingHostJobs.delete(id);
-  }
-
   private async execute(job: Job<Request>): Promise<void> {
     let jobDir: string | undefined;
     let completion: GeminiJobCompletion;
@@ -744,7 +596,7 @@ export class GeminiJobQueue<Request, Output extends object> {
       const scratch = path.join(this.directory, "job-" + job.record.result.job_id);
       await fsp.mkdir(scratch, { mode: 0o700 });
       jobDir = scratch;
-      this.scratchJobs.add(job.record.result.job_id);
+      this.recovery.scratchJobs.add(job.record.result.job_id);
       signal.throwIfAborted();
       if (backend.runHost) {
         completion = await backend.runHost(job.request, jobDir, signal, job.workspace, {
@@ -764,7 +616,7 @@ export class GeminiJobQueue<Request, Output extends object> {
       }
     } catch (error) {
       if (backend.recoverHost && backend.deferCompletion?.(error)) {
-        this.deferHostCompletion(job.record, jobDir);
+        this.recovery.deferHostCompletion(job.record, jobDir);
         return;
       }
       completion = {
@@ -785,7 +637,7 @@ export class GeminiJobQueue<Request, Output extends object> {
     if (jobDir) {
       const id = job.record.result.job_id;
       try {
-        await this.removeScratch(id, jobDir);
+        await this.recovery.removeScratch(id, jobDir);
       } catch {
         this.blocked = true;
         this.report("cleanup_failed", id);
