@@ -13,7 +13,7 @@ superseded_by: N/A
 | --- | --- | --- |
 | **CLI & Ingress** | `bin/`, `Future Worker.command`, `Future Worker.bat` | Operator CLI parsing, instance lease/binding, interactive setup, Tailscale Funnel ingress, Visual QA bootstrap. |
 | **Gateway & OAuth State** | `gateway/` | OAuth 2.0 / PKCE authorization, consent screen, bearer token validation, private SQLite state outside workspaces. |
-| **Policy & Security Core** | `src/config.ts`, `src/guard.ts`, `src/pathLabels.ts`, `src/redact.ts`, `src/runtimePolicy.ts`, `src/bashPolicy.ts`, `src/guardedRipgrep.ts` | Workspace containment (`PathGuard`), path/secret redaction, dynamic fail-closed bash policy, safe bash allowlist, and trusted ripgrep resolution. |
+| **Policy & Security Core** | `src/config.ts`, `src/compat.ts`, `src/guard.ts`, `src/pathLabels.ts`, `src/redact.ts`, `src/runtimePolicy.ts`, `src/bashPolicy.ts`, `src/guardedRipgrep.ts` | Workspace containment (`PathGuard`), path/secret redaction, centralized `CODEXPRO_*` compatibility definitions (`src/compat.ts`), dynamic fail-closed bash policy, safe bash allowlist, and trusted ripgrep resolution. |
 | **Operations & Analysis** | `src/fsOps.ts`, `src/readBounded.ts`, `src/readPreview.ts`, `src/textEdits.ts`, `src/searchOps.ts`, `src/gitOps.ts`, `src/gitReview.ts`, `src/largeDiff.ts`, `src/bashEnv.ts`, `src/bashStreamBuffer.ts`, `src/bashOps.ts`, `src/bashJobs.ts`, `src/analysis/*` | Bounded file reads/edits, ripgrep/Node search, Git inspection, Bash environment resolution, UTF-8/secret-safe stream buffering, sync/async process execution (`BashJobManager`), and repository/symbol analysis. |
 | **Extensions & Visual QA** | `src/extensions/*`, `src/visualQa/*` | Opt-in published skills catalog, mutation checkpoints, async VM/Codex/debate job queues, Git publication, browser capture, WebP diffing, and Google Drive upload. |
 | **MCP Tool & HTTP Surface** | `src/http.ts`, `src/mcp.ts`, `src/tools/*` | Loopback Express 5 transport, bearer auth, global `sanitizeResult()`, and CQRS MCP tool schemas/handlers (`status`, `workspace`, `files`, `bash`, `git`, `checkpoint`, `visualQa`, `geminiJobs`, `codexTasks`, `debate`). |
@@ -51,6 +51,6 @@ superseded_by: N/A
 
 ## Transitional Layer Exceptions
 
-- **`geminiProfile` & `CODEXPRO_*` compatibility**: `src/http.ts` and `src/mcp.ts` fix `geminiProfile: true`, while several core modules retain `geminiProfile` checks and legacy `CODEXPRO_*` environment aliases (for example `CODEXPRO_GEMINI_RIPGREP`, `CODEXPRO_HOME`, `CODEXPRO_VISUAL_*`) for backwards compatibility with existing operator setups.
+- **`CODEXPRO_*` compatibility layer (`src/compat.ts`)**: Legacy `CODEXPRO_*` environment aliases (e.g., `CODEXPRO_GEMINI_RIPGREP`, `CODEXPRO_HOME`, `CODEXPRO_VISUAL_*`), VM protocol markers, and reserved branch prefixes are centralized in `src/compat.ts` for backwards compatibility with existing operator setups while keeping `geminiProfile` invariants unconditional.
 - **Legacy read actions**: `checkpoint`, `visual_qa`, and `workspace_job` retain read actions (`list`/`get`/`latest`) alongside the read-only `status` hub for existing MCP clients.
 - **External deployed runtimes**: Local aside/manager runtimes execute compiled `dist/` snapshots and must be rebuilt/redeployed after `src/` edits.

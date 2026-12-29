@@ -19,7 +19,7 @@ superseded_by: N/A
 - `bin/`: CLI parsing, instance settings (`bin/instance.mjs`), interactive setup (`bin/setup.mjs`), Tailscale ingress (`bin/tailscale.mjs`), and visual QA init (`bin/visualQaInit.mjs`).
 - `gateway/`: OAuth 2.0 / PKCE authorization and SQLite token/client state (`gateway/gemini.mjs`, `gateway/state.mjs`, `gateway/windows-state.mjs`).
 - `src/`: TypeScript core compiled to `dist/` via `npm run build` (`tsc -p tsconfig.json`):
-  - Core guard, search, and Bash modules: `guard.ts`, `redact.ts`, `runtimePolicy.ts`, `guardedRipgrep.ts`, `searchOps.ts`, `bashPolicy.ts`, `bashEnv.ts`, `bashStreamBuffer.ts`, `bashOps.ts`, `bashJobs.ts` (strict DAG `bashPolicy` <- `bashEnv` <- `bashStreamBuffer`/`bashOps` <- `bashJobs`, with `bashOps.ts` re-exporting public policy/env helpers).
+  - Core guard, compat, search, and Bash modules: `compat.ts`, `guard.ts`, `redact.ts`, `runtimePolicy.ts`, `guardedRipgrep.ts`, `searchOps.ts`, `bashPolicy.ts`, `bashEnv.ts`, `bashStreamBuffer.ts`, `bashOps.ts`, `bashJobs.ts` (strict DAG `bashPolicy` <- `bashEnv` <- `bashStreamBuffer`/`bashOps` <- `bashJobs`, with `bashOps.ts` re-exporting public policy/env helpers).
   - `src/tools/`: MCP tool handlers (`workspace`, `files`, `batchRead`, `readViews`, `bash`, `git`, `gitImpact`, `status`, `checkpoint`, `visualQa`, `geminiJobs`, `codexTasks`, `debate`).
   - `src/extensions/`: stateful extensions including published skills catalog (`skillsCatalog.ts`), protected mutation checkpoints (`checkpoint.ts`), async job queue (`geminiJobQueue.ts`, `geminiJobs.ts`), and git publication (`gitPublication.ts`).
   - `src/analysis/`: repository structure, manifest classification (`classify.ts`), importance ranking (`rank.ts`), symbol extraction, dependency graph, and impact analysis.
@@ -56,7 +56,8 @@ superseded_by: N/A
 
 - `intelligence/manifests/actions.yaml`, `intelligence/manifests/datasets.yaml`, and `intelligence/registry/capabilities.yaml` remain minimal scaffolds until granular action/dataset contracts are needed.
 - `src/redact.ts` secret heuristics can false-positive on code identifiers like `*_TOKEN = re.compile(...)` in published skill scripts; monitor when adding new global skills.
-- Legacy `geminiProfile` branches and `CODEXPRO_*` compatibility variables remain tracked in [Roadmap](ROADMAP.md).
+- Legacy `CODEXPRO_*` compatibility variables, protocol markers, and branch prefixes are centralized in `src/compat.ts`; always-true `geminiProfile` branches and dead config/Bash fields (`geminiMode`, `geminiFileTools`, `effectiveGeminiFileTools`, `geminiSharedRoute`, `isMacSharedWorkspaceBash`, `geminiBashFullRoots`, `bashFullRoots`) have been removed so security invariants are unconditional.
+- Interactive setup (`bin/setup.mjs`) orders workspace permissions from least to most privilege (`1`/`read`, `2`/`edit`, `s`/`safe`, `f`/`full`), maps legacy `4` to Safe Bash, and guards legacy `3` behind an uppercase `FULL` confirmation (or `s`/`safe` switch, or Enter to re-select).
 
 ## Source Of Truth
 

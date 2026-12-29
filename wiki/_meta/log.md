@@ -12,6 +12,13 @@ This page preserves working context; it is not canonical runtime truth.
 
 ## Entries
 
+### 2026-12-29 - Milestone 2: Phase 3 compat/security cleanup + Phase 4 setup UX + Windows EBUSY fix
+
+- Updated: `src/compat.ts`, 20 `src/` and 4 `test/` files, `bin/setup.mjs`, `test/setup.test.mjs`, `test/bash-jobs.test.mjs`, `README.md`, `README.en.md`, [current state](../../docs/CURRENT_STATE.md), [layers](../../docs/LAYERS.md), [module map](../../docs/repo-map/MODULES.md), [symbol graph](../../docs/repo-map/SYMBOL_GRAPH.md), and [impact summary](../../docs/IMPACT_SUMMARY.md).
+- Summary: Consolidated all 12 `CODEXPRO_*` compatibility sites into `src/compat.ts` (`2d6d968`), removed always-true `geminiProfile` branches and dead config/Bash fields (`f569dd5`), reordered `bin/setup.mjs` permissions least-to-most privilege (`1/read`, `2/edit`, `s/safe`, `f/full`) with uppercase `FULL` confirmation on legacy `3` (`9b0aac5`), and added retry options to `test/bash-jobs.test.mjs` temp cleanup (`5906857`).
+- Evidence: `rg` dead-field check returned 0 matches; full `npm test` passed **99/99** (macOS arm64, Node.js v24.14.1); `repo_docs.py gate --gear full --finalize` passed with 0 errors and 0 warnings.
+- Next check: Execute Milestone 3 — Phase 2 (one-way DAG split of 7 >700-line modules across Batch A and Batch B).
+
 ### 2026-12-29 - Phase 1 Step 1.4: extract builtinWebServer and add deterministic Visual QA server/proxy/readiness tests
 
 - Updated: `src/visualQa/builtinWebServer.ts`, `src/visualQa/builtinWebAdapter.ts`, `test/builtin-web-adapter.test.mjs`, [impact summary](../../docs/IMPACT_SUMMARY.md).

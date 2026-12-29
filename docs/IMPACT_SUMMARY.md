@@ -9,30 +9,31 @@ superseded_by: N/A
 
 ## Changed
 
-- **Phase 1 Step 1.4 — Playwright-free `builtinWebServer` extraction & deterministic tests (`src/visualQa/builtinWebServer.ts`, `src/visualQa/builtinWebAdapter.ts`, `test/builtin-web-adapter.test.mjs`)**:
-  - Extracted the Playwright-independent loopback server, static file serving, restricted proxy, and readiness waiting layer from `src/visualQa/builtinWebAdapter.ts` into `src/visualQa/builtinWebServer.ts`, keeping `captureBuiltinWeb` behavior and exports unchanged.
-  - Added 3 deterministic unit test suites in `test/builtin-web-adapter.test.mjs` (no Playwright or network required):
-    1. Static file serving isolation: normal `GET`/`HEAD` headers (`Cache-Control: no-store`, `X-Content-Type-Options: nosniff`), `405` on non-GET/HEAD, SPA `sec-fetch-mode: navigate` fallback, path traversal / dotfile / backslash / colon / NUL / `assertStaticPath` / external symlink / POSIX hardlink (`nlink > 1`) blocking.
-    2. Loopback restricted proxy: allowed origin forwarding, hop-by-hop header stripping (`proxy-authorization`, `keep-alive`, `connection`-listed headers), non-loopback / mismatched port / credentialed URL / relative URL / `CONNECT` / WebSocket `upgrade` / `AbortSignal` blocking.
-    3. Readiness waiting (`waitUntilReady`): remote origin escape rejection, early child exit with log surfacing, `ownsPort()` timeout deadline, `AbortSignal` cancellation, and `503 -> 200` transition.
+- **Milestone 2 — Phase 3 (`src/compat.ts` consolidation + `geminiProfile`/dead-field removal) & Phase 4 (`bin/setup.mjs` privilege-ordered UX) + Windows `bash-jobs` EBUSY fix**:
+  - **Step 3.1 (`2d6d968`)**: Created `src/compat.ts` centralizing all 12 legacy `CODEXPRO_*` compatibility definitions (env fallbacks, Visual QA dual-emit, VM protocol markers, Git auth env, reserved branch prefixes) across 7 `src/` modules with 100% backwards compatibility.
+  - **Step 3.2 (`f569dd5`)**: Removed always-true `geminiProfile` branches and dead fields (`geminiMode`, `geminiFileTools`, `effectiveGeminiFileTools`, `geminiSharedRoute`, `isMacSharedWorkspaceBash`, `geminiBashFullRoots`, `bashFullRoots`, `workspaceAllowsFullGeminiBash`) across 20 `src/` and 4 `test/` files (`rg` count = 0), making security invariants unconditional while preserving fail-closed `enabled()` in `src/validationPresets.ts`.
+  - **Step 4.1 (`9b0aac5`)**: Reordered `bin/setup.mjs` permission menu least-to-most privilege (`1/read`, `2/edit`, `s/safe`, `f/full`), mapped legacy `4` to Safe Bash, added uppercase `FULL` confirmation (or `s`/`safe` / Enter re-select) for legacy `3`, and updated `test/setup.test.mjs`, `README.md`, and `README.en.md`.
+  - **Windows CI fix (`5906857`)**: Added `maxRetries: 10, retryDelay: 100` to `rm(scratch, ...)` in `test/bash-jobs.test.mjs` to eliminate the Windows `EBUSY` flake.
 
-Changed paths (working tree over base commit `0374897`):
+Changed paths (since Milestone 1 push `2296321`):
 
-- `docs/IMPACT_SUMMARY.md`
-- `docs/repo-map/MODULES.md`
-- `src/visualQa/builtinWebAdapter.ts`
-- `src/visualQa/builtinWebServer.ts`
-- `test/builtin-web-adapter.test.mjs`
-- `wiki/_meta/log.md`
+- `src/compat.ts`
+- `src/config.ts`, `src/http.ts`, `src/mcp.ts`, `src/bashPolicy.ts`, `src/bashOps.ts`, `src/bashJobs.ts`, `src/guardedRipgrep.ts`, `src/profileStore.ts`, `src/validationPresets.ts`, `src/searchOps.ts`, `src/gitOps.ts`
+- `src/tools/{bash,checkpoint,files,geminiJobs,git,status,workspace}.ts`
+- `src/extensions/{geminiCodexTasks,geminiJobs,gitPublishEngine}.ts`
+- `src/visualQa/commandAdapter.ts`
+- `bin/setup.mjs`, `README.md`, `README.en.md`
+- `test/{bash-jobs,bash-policy,dev-tools,guarded-ripgrep,optin-extensions,setup}.test.mjs`
+- `docs/CURRENT_STATE.md`, `docs/LAYERS.md`, `docs/repo-map/MODULES.md`, `docs/repo-map/SYMBOL_GRAPH.md`, `docs/IMPACT_SUMMARY.md`, `wiki/_meta/log.md`
 
 ## Checked Not Changed
 
-- `bin/*`, `gateway/*`, `package.json`, `package-lock.json`, and `SECURITY.md`: unaffected by the Visual QA internal server layer extraction.
+- `gateway/*`, `package.json`, `package-lock.json`, and `SECURITY.md`: unaffected by the compatibility consolidation, dead-field cleanup, and setup menu reordering.
 
 ## Remaining Legacy
 
 - Existing `checkpoint`, `visual_qa`, and `workspace_job` read actions remain supported for compatibility alongside `status`.
-- Always-true `geminiProfile` checks and `CODEXPRO_*` compatibility environment variables remain tracked in [Roadmap](ROADMAP.md) (next: Milestone 2).
+- Legacy `CODEXPRO_*` compatibility definitions remain intentionally supported via `src/compat.ts`.
 
 ## Remaining Drift
 
@@ -40,9 +41,11 @@ Changed paths (working tree over base commit `0374897`):
 
 ## New Terms Or Contracts
 
-- Internal module `src/visualQa/builtinWebServer.ts` holds the Playwright-independent HTTP/static/proxy/readiness primitives imported by `src/visualQa/builtinWebAdapter.ts`.
+- Centralized `src/compat.ts` module for all `CODEXPRO_*` compatibility definitions.
+- Least-to-most privilege `bin/setup.mjs` workspace permission menu (`1`/`read`, `2`/`edit`, `s`/`safe`, `f`/`full`) with uppercase `FULL` confirmation for legacy `3`.
 
 ## Validator Summary
 
-- Full `npm test` (`npm run build && node --test`) passed **85/85** tests on macOS arm64 (Node.js v24.14.1).
+- Full `npm test` (`npm run build && node --test`) passed **99/99** tests on macOS arm64 (Node.js v24.14.1).
+- `rg 'geminiProfile|geminiMode|geminiFileTools|geminiSharedRoute|effectiveGeminiFileTools|isMacSharedWorkspaceBash' src test` returned **0** matches.
 - Repo Docs CLI checks (`repo_docs.py impact`, `repo_docs.py drift`, `repo_docs.py gate --gear full --finalize`, `repo_docs.py gate --verify-finalized`) passed with 0 errors and 0 warnings; receipt recorded in `state/repo_docs_finalize.json`.
