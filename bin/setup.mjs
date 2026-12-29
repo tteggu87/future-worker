@@ -2,11 +2,21 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 
+const READ_ACCESS = { write: false, bashFull: false };
+const EDIT_ACCESS = { write: true, bashFull: false };
+const SAFE_BASH_ACCESS = { write: true, bashMode: 'safe', bashFull: false };
+const FULL_BASH_ACCESS = { write: true, bashFull: true };
+
 const permissions = {
-  '1': { write: false, bashFull: false },
-  '2': { write: true, bashFull: false },
-  '3': { write: true, bashFull: true },
-  '4': { write: true, bashMode: 'safe', bashFull: false }
+  '1': READ_ACCESS,
+  read: READ_ACCESS,
+  '2': EDIT_ACCESS,
+  edit: EDIT_ACCESS,
+  s: SAFE_BASH_ACCESS,
+  safe: SAFE_BASH_ACCESS,
+  '4': SAFE_BASH_ACCESS,
+  f: FULL_BASH_ACCESS,
+  full: FULL_BASH_ACCESS
 };
 
 function stripQuotes(value) {
@@ -46,16 +56,24 @@ export async function runSetup({ start, enroll, input = process.stdin, output = 
       else say('Enter an absolute folder path.');
     }
 
-    say('\nWorkspace access');
-    say('  1  Read, search, and browse (default)');
-    say('  2  Read and edit files');
-    say('  3  Edit files and run full Bash as your local account');
-    say('  4  Edit files and run safe allowlisted Bash checks');
+    say('\nWorkspace access (least privilege -> most privilege)');
+    say('  1 / read   Read, search, and browse (default)');
+    say('  2 / edit   Read and edit files (apply_patch + checkpoints)');
+    say('  s / safe   Edit files and run safe allowlisted Bash checks');
+    say('  f / full   Edit files and run full host Bash as your local account');
     let access;
     while (!access) {
-      const selected = (await ask('Choose 1, 2, or 3 (or 4 for safe Bash) [1]: ')).trim() || '1';
-      if (Object.hasOwn(permissions, selected)) access = permissions[selected];
-      else say('Choose one of the listed options.');
+      const selected = ((await ask('Choose 1, 2, s (safe Bash), or f (full Bash) [1]: ')).trim() || '1').toLowerCase();
+      if (selected === '3') {
+        const confirm = (await ask("Option 3 enables FULL host Bash (arbitrary commands as your local account). Type FULL to confirm, 's' for safe Bash, or Enter to re-select: ")).trim();
+        if (confirm === 'FULL') access = FULL_BASH_ACCESS;
+        else if (confirm.toLowerCase() === 's' || confirm.toLowerCase() === 'safe') access = SAFE_BASH_ACCESS;
+        else say('Selection cancelled. Choose an access level below.');
+      } else if (Object.hasOwn(permissions, selected)) {
+        access = permissions[selected];
+      } else {
+        say('Choose one of the listed options.');
+      }
     }
 
     let publicPort;

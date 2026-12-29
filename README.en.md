@@ -91,10 +91,12 @@ Keep the launcher window open while using Gemini. Press `Ctrl+C` to stop Future 
 
 | Tier | Mode | Allowed Capabilities | CLI Flags |
 | :---: | --- | --- | --- |
-| **`1`** | **Read-only** *(default)* | Multi-workspace discovery, `tree`, `search`, `inspect_workspace`, batch/outline `read`, `git`, `load_skill` | *(default)* |
-| **`2`** | **Edit files** | Atomic multi-file `apply_patch` (create, replace, partial edit), checkpoint rollback | `--write` |
-| **`4`** | **Edit + Safe Bash** | Everything in `2` plus allowlisted build, test, lint, and typecheck commands | `--write --bash-safe` |
-| **`3`** | **Edit + Full Bash** | Everything in `2` plus unrestricted shell commands as your local account | `--write --bash-full` |
+| **`1` / `read`** | **Read-only** *(default)* | Multi-workspace discovery, `tree`, `search`, `inspect_workspace`, batch/outline `read`, `git`, `load_skill` | *(default)* |
+| **`2` / `edit`** | **Edit files** | Atomic multi-file `apply_patch` (create, replace, partial edit), checkpoint rollback | `--write` |
+| **`s` / `safe`** | **Edit + Safe Bash** | Everything in `2` plus allowlisted build, test, lint, and typecheck commands | `--write --bash-safe` |
+| **`f` / `full`** | **Edit + Full Bash** | Everything in `2` plus unrestricted shell commands as your local account | `--write --bash-full` |
+
+> **Legacy numeric inputs:** Entering legacy `4` maps safely to **Safe Bash** (`s`). Entering legacy `3` does not immediately enable Full Bash; it prompts once for exact uppercase `FULL` confirmation (or `s` for Safe Bash, or Enter to re-select).
 
 ### Change projects without reconnecting Gemini
 

@@ -70,7 +70,7 @@ test('launcher picks explicit permissions and enrolls Gemini in the same termina
   });
   await screen.answer('Project folder', 'relative-path');
   await screen.answer('Enter an absolute folder path.', `"${project}"`);
-  await screen.answer('Choose 1, 2, or 3', '3');
+  await screen.answer('Choose 1, 2, s (safe Bash), or f (full Bash)', 'f');
   await screen.answer('Funnel HTTPS port', '8443');
   await screen.answer('Paste the Gemini redirect URI', redirectUri);
   await screen.waitFor('Press Ctrl+C to stop.');
@@ -98,7 +98,7 @@ test('launcher defaults to read-only and reports Funnel failure during enrollmen
     enroll() { assert.fail('No enrollment was requested.'); }
   });
   await screen.answer('Project folder', project);
-  await screen.answer('Choose 1, 2, or 3', '');
+  await screen.answer('Choose 1, 2, s (safe Bash), or f (full Bash)', '');
   await screen.answer('Funnel HTTPS port', '');
   await screen.waitFor('Paste the Gemini redirect URI');
   runtime.stop({ code: 1 });
@@ -121,7 +121,7 @@ test('EOF and Ctrl+C cancel an in-progress startup', { timeout: 3000 }, async (c
         enroll() { assert.fail('No enrollment was requested.'); }
       });
       await screen.answer('Project folder', project);
-      await screen.answer('Choose 1, 2, or 3', '');
+      await screen.answer('Choose 1, 2, s (safe Bash), or f (full Bash)', '');
       await screen.answer('Funnel HTTPS port', '');
       const startupSignal = await started.promise;
       if (outcome === 'EOF') screen.input.end();
@@ -149,7 +149,7 @@ test('setup changes only the workspace after an explicit local confirmation', { 
         enroll() { assert.fail('The old enrollment should be retained.'); }
       });
       await screen.answer('Project folder', project);
-      await screen.answer('Choose 1, 2, or 3', '2');
+      await screen.answer('Choose 1, 2, s (safe Bash), or f (full Bash)', '2');
       await screen.answer('Funnel HTTPS port', '');
       await screen.answer('Type UPDATE', answer);
       if (answer) {
@@ -161,6 +161,80 @@ test('setup changes only the workspace after an explicit local confirmation', { 
       assert.equal(calls.length, answer ? 2 : 1);
       if (answer) assert.deepEqual(calls[1], { ...calls[0], updateWorkspaces: true });
       assert.match(screen.transcript, answer ? /list_workspaces/ : /unchanged/);
+    });
+  }
+});
+
+test('setup permission menu supports least-to-most keywords, legacy 4, and safe legacy 3 confirmation', { timeout: 5000 }, async (t) => {
+  const accessPrompt = 'Choose 1, 2, s (safe Bash), or f (full Bash)';
+  const directCases = [
+    ['1', { write: false, bashFull: false }],
+    ['read', { write: false, bashFull: false }],
+    ['2', { write: true, bashFull: false }],
+    ['edit', { write: true, bashFull: false }],
+    ['s', { write: true, bashMode: 'safe', bashFull: false }],
+    ['safe', { write: true, bashMode: 'safe', bashFull: false }],
+    ['4', { write: true, bashMode: 'safe', bashFull: false }],
+    ['f', { write: true, bashFull: true }],
+    ['full', { write: true, bashFull: true }]
+  ];
+
+  for (const [choice, expected] of directCases) {
+    await t.test(`direct option ${choice}`, async () => {
+      const screen = terminal();
+      const runtime = fakeWorker();
+      let startedWith;
+      const setup = runSetup({
+        ...screen,
+        start({ signal, ...input }) {
+          startedWith = input;
+          return runtime.worker;
+        },
+        enroll() { assert.fail('No enrollment expected.'); }
+      });
+      await screen.answer('Project folder', project);
+      await screen.answer(accessPrompt, choice);
+      await screen.answer('Funnel HTTPS port', '');
+      await screen.answer('Paste the Gemini redirect URI', '');
+      await screen.waitFor('Press Ctrl+C to stop.');
+      assert.deepEqual(startedWith, { workspace: project, ...expected, publicPort: 443 });
+      screen.input.end();
+      await setup;
+    });
+  }
+
+  const legacy3Cases = [
+    { name: 'legacy 3 confirmed with uppercase FULL', confirm: 'FULL', expected: { write: true, bashFull: true } },
+    { name: 'legacy 3 switched to safe with s', confirm: 's', expected: { write: true, bashMode: 'safe', bashFull: false } },
+    { name: 'legacy 3 rejects lowercase full and re-selects safe', confirm: 'full', reselect: 'safe', expected: { write: true, bashMode: 'safe', bashFull: false } },
+    { name: 'legacy 3 cancelled with Enter and re-selects edit', confirm: '', reselect: '2', expected: { write: true, bashFull: false } }
+  ];
+
+  for (const scenario of legacy3Cases) {
+    await t.test(scenario.name, async () => {
+      const screen = terminal();
+      const runtime = fakeWorker();
+      let startedWith;
+      const setup = runSetup({
+        ...screen,
+        start({ signal, ...input }) {
+          startedWith = input;
+          return runtime.worker;
+        },
+        enroll() { assert.fail('No enrollment expected.'); }
+      });
+      await screen.answer('Project folder', project);
+      await screen.answer(accessPrompt, '3');
+      await screen.answer('Type FULL to confirm', scenario.confirm);
+      if (scenario.reselect !== undefined) {
+        await screen.answer('Selection cancelled.', scenario.reselect);
+      }
+      await screen.answer('Funnel HTTPS port', '');
+      await screen.answer('Paste the Gemini redirect URI', '');
+      await screen.waitFor('Press Ctrl+C to stop.');
+      assert.deepEqual(startedWith, { workspace: project, ...scenario.expected, publicPort: 443 });
+      screen.input.end();
+      await setup;
     });
   }
 });
