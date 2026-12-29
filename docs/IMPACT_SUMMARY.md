@@ -9,21 +9,20 @@ superseded_by: N/A
 
 ## Changed
 
-- **Phase 1 Step 1.2 — Deterministic failure-recovery & security unit tests for `geminiDebateRunner` (`test/debate-runner.test.mjs`)**:
-  - Added 5 deterministic test cases (zero production edits, no external Codex API/network):
-    1. Cross-platform operator boundary and read-only sandbox argument validation (`canonicalDebateOperatorPath`, `debateCodexArgs`).
-    2. Normal JSONL / `--output-last-message` parsing, `debateInputCoverageSchema` verification (ambient instruction file omission + `lineRanges` excerpting), JSONL fallback with broken JSON lines ignored, uncatalogued model rejection, and `[snapshot]`/`[job]`/`[codex-home]`/`[codex]` path + secret redaction.
-    3. Execution timeout and `AbortSignal` cancellation with verified grandchild process-tree termination.
-    4. Malformed/failure recovery: unexpected `command_execution` item abort, missing `turn.completed` / blank final message, non-zero exit code, and stdout output-limit overflow.
-    5. TOCTOU `stamp` and `codexHome` tamper detection: binary replacement, model catalog modification, ambient config file drop, and bundled system skills vs. unapproved custom skills rejection.
-  - Advanced plan Next Action to Phase 1 Step 1.3 in `docs/plans/hardening-cleanup-ux-plan.ko.md`, `docs/plans/README.md`, and `wiki/_meta/log.md`.
+- **Phase 1 Step 1.3 — Deterministic failure-recovery tests for `GeminiCodexTasks`, `GeminiJobQueue`, and `publishAppliedGitJob` (`test/codex-tasks-and-git-publish.test.mjs`)**:
+  - Added 4 deterministic test suites (zero production edits, no external APIs or network):
+    1. Cross-platform `validateGitPublishTarget` checks rejecting credentialed HTTPS URLs, query parameters, non-HTTPS protocols, relative paths, and workspace-contained paths.
+    2. `GeminiCodexTasks` Unix-socket mock worker tests covering offline rejection (`worker_offline`), normal execution + `operation_id` idempotent replay + conflict, malformed socket frame / `worker_verification_failed` / no-op completion (`artifact_missing`), and `parent_job_id` rework plan/snapshot-path mismatch rejection vs. valid rework inheriting parent candidate edits.
+    3. `GeminiJobQueue` recovery and cancellation tests covering queued/running cancellation transitions + async scratch removal, deferred host recovery retry scheduling (workspace blocking while pending, scheduled retry completion, scratch cleanup, and unblocking), and restart interruption marking + leftover scratch cleanup.
+    4. `publishAppliedGitJob` local bare Git fixture tests covering branch commit creation, idempotent `canReplay` retries, `allowPush: false` rejection, missing remote-tracking base rejection, duplicate branch and checked-out unborn branch `git_publish_conflict` guards, and local bare push + idempotent push replay.
+  - Advanced plan Next Action to Phase 1 Step 1.4 in `docs/plans/hardening-cleanup-ux-plan.ko.md`, `docs/plans/README.md`, and `wiki/_meta/log.md`.
 
-Changed paths (working tree over base commit `4f00937`):
+Changed paths (working tree over base commit `0728d1a`):
 
 - `docs/IMPACT_SUMMARY.md`
 - `docs/plans/README.md`
 - `docs/plans/hardening-cleanup-ux-plan.ko.md`
-- `test/debate-runner.test.mjs`
+- `test/codex-tasks-and-git-publish.test.mjs`
 - `wiki/_meta/log.md`
 
 ## Checked Not Changed
@@ -41,9 +40,9 @@ Changed paths (working tree over base commit `4f00937`):
 
 ## New Terms Or Contracts
 
-- None (test-only addition exercising existing `createDebateRunner`, `canonicalDebateOperatorPath`, `debateCodexArgs`, and `debateInputCoverageSchema` contracts).
+- None (test-only addition exercising existing `GeminiCodexTasks`, `GeminiJobQueue`, and `publishAppliedGitJob` contracts).
 
 ## Validator Summary
 
-- `node --test test/debate-runner.test.mjs` passed **5/5** tests; full `npm test` (`npm run build && node --test`) passed **78/78** tests on macOS arm64 (Node.js v24.14.1).
+- `node --test test/codex-tasks-and-git-publish.test.mjs` passed **4/4** tests; full `npm test` (`npm run build && node --test`) passed **82/82** tests on macOS arm64 (Node.js v24.14.1).
 - Repo Docs CLI checks (`repo_docs.py impact`, `repo_docs.py drift`, `repo_docs.py gate --gear full --finalize`, `repo_docs.py gate --verify-finalized`) passed with 0 errors and 0 warnings; receipt recorded in `state/repo_docs_finalize.json`.

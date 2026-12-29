@@ -16,7 +16,7 @@ one current next action; completed, superseded, or deferred plans do not.
 
 ## Active Plans
 
-- [Future Worker 안정화·구조 정리·진입 UX 상세 구현 계획 (항목 2·3·4)](hardening-cleanup-ux-plan.ko.md) — **Next Action:** Phase 1 Step 1.3 (`test/codex-tasks-and-git-publish.test.mjs` 실패·복구 단위 테스트 작성). Phase 0(CI 복구) + Phase 1 Step 1.1(`test/drive-publisher.test.mjs`) + Step 1.2(`test/debate-runner.test.mjs`) 완료 → 나머지 대형 확장 테스트 보강 → 700줄+ 모듈 DAG 분할 → `geminiProfile`/`CODEXPRO_*` 정리 → `bin/setup.mjs` 권한 선택 UX 정비.
+- [Future Worker 안정화·구조 정리·진입 UX 상세 구현 계획 (항목 2·3·4)](hardening-cleanup-ux-plan.ko.md) — **Next Action:** Milestone 1 (CI 타임아웃 분리 커밋 → Step 1.3 `test/codex-tasks-and-git-publish.test.mjs:492` 보정·커밋 → Step 1.4 `test/builtin-web-adapter.test.mjs` 작성·푸시). 최적 실행 순서: Milestone 1(Phase 1 완결) → Milestone 2(Phase 3 레거시 정리 + Phase 4 `bin/setup.mjs` UX) → Milestone 3(Phase 2 7개 대형 모듈 DAG 분할) → Milestone 4(문서 마감 + 운영 `FutureWorker-Aside` 1회 반영).
 
 ## Completed Or Superseded Plans
 
