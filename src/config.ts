@@ -8,10 +8,6 @@ export type GeminiBashScope = "diagnostics" | "workspace" | "full";
 export type BashTranscriptMode = "compact" | "full";
 export type BashRuntime = "auto" | "native-bash" | "wsl";
 export type WriteMode = "off" | "handoff" | "workspace";
-export const GEMINI_MODES = ["restricted", "standard", "full"] as const;
-export type GeminiMode = (typeof GEMINI_MODES)[number];
-export const GEMINI_FILE_TOOLS = ["legacy", "guided", "batch", "compact"] as const;
-export type GeminiFileTools = (typeof GEMINI_FILE_TOOLS)[number];
 export const MIN_HTTP_TOKEN_BYTES = 24;
 export const MAX_BASH_TIMEOUT_MS = 120_000;
 export const GEMINI_MAX_BASH_TIMEOUT_MS = 120_000;
@@ -35,12 +31,7 @@ export interface WorkspaceConfig {
   contextDir: string;
   exposeAbsolutePaths: boolean;
   authToken?: string;
-  geminiProfile: boolean;
-  geminiSharedRoute?: true;
-  geminiMode?: GeminiMode;
-  geminiFileTools?: GeminiFileTools;
   geminiWritableRoots?: readonly string[];
-  geminiBashFullRoots?: readonly string[];
   geminiCheckpointRestoreRoots?: readonly string[];
   geminiHandoffRoots?: readonly string[];
   geminiWaitMaxMs?: number;
@@ -78,11 +69,6 @@ export interface WorkspaceConfig {
 export function checkpointConfigurations(config: Pick<WorkspaceConfig, "checkpoint" | "checkpoints">): readonly CheckpointConfig[] {
   if (config.checkpoints?.length) return config.checkpoints;
   return config.checkpoint ? [config.checkpoint] : [];
-}
-
-export function effectiveGeminiFileTools(config: WorkspaceConfig): GeminiFileTools {
-  if (!config.geminiProfile) return "legacy";
-  return config.geminiFileTools ?? "batch";
 }
 
 export function expandHome(input: string): string {

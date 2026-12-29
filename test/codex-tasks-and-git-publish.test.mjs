@@ -41,7 +41,6 @@ function makeConfig(workspaceRoot, extra = {}) {
     blockedGlobs: DEFAULT_BLOCKED_GLOBS,
     contextDir: ".ai-bridge",
     exposeAbsolutePaths: false,
-    geminiProfile: true,
     geminiWritableRoots: [workspaceRoot],
     writeMode: "workspace",
     bashMode: "off",

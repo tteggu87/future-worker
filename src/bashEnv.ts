@@ -77,9 +77,6 @@ export function makeRestrictedBashEnv(
   env: NodeJS.ProcessEnv = process.env
 ): NodeJS.ProcessEnv {
   const skillsEnv = config.skillsDir ? { FW_SKILLS_DIR: config.skillsDir } : undefined;
-  if (config.inheritEnv && !config.geminiProfile) {
-    return { ...env, NO_COLOR: "1", CI: env.CI ?? "1", ...skillsEnv };
-  }
   return {
     ...restrictedBashEnvironment(env, process.platform === "win32", isUsableAbsoluteDir, resolveUsableHomeDir(env), os.tmpdir()),
     ...skillsEnv

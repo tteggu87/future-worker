@@ -11,7 +11,7 @@ function checkpointWorkspaceFor(
   config: WorkspaceConfig, workspaces: WorkspaceManager, store: CheckpointJournal, workspaceId?: string
 ) {
   const workspace = workspaces.getWorkspace(workspaceId);
-  if (config.geminiProfile && (!config.geminiWritableRoots?.includes(workspace.root) || !store.appliesTo(workspace))) {
+  if (!config.geminiWritableRoots?.includes(workspace.root) || !store.appliesTo(workspace)) {
     throw new WorkspaceError("Checkpoints are unavailable for this workspace.");
   }
   return workspace;
@@ -21,7 +21,7 @@ export async function listCheckpointsResult(
   config: WorkspaceConfig, workspaces: WorkspaceManager, store: CheckpointJournal, workspaceId?: string, limit?: number
 ) {
   const workspace = checkpointWorkspaceFor(config, workspaces, store, workspaceId);
-  const checkpoints = await store.list(workspace, limit, { restrictPaths: config.geminiProfile });
+  const checkpoints = await store.list(workspace, limit, { restrictPaths: true });
   return textResult(checkpoints.map((item) => `${item.checkpoint_id} · ${item.tool} · ${item.state} · ${item.paths.join(", ")}`).join("\n") ||
     "No checkpoints recorded.", { workspace_id: workspace.id, checkpoints });
 }
@@ -29,8 +29,7 @@ export async function listCheckpointsResult(
 export function registerCheckpointTools(
   register: RegisterTool, config: WorkspaceConfig, workspaces: WorkspaceManager, store: CheckpointJournal
 ): void {
-  const gemini = config.geminiProfile;
-  const workspace_id = gemini && workspaces.requiresWorkspaceId() ? z.string().min(1) : z.string().optional();
+  const workspace_id = workspaces.requiresWorkspaceId() ? z.string().min(1) : z.string().optional();
 
   register("checkpoint", {
     title: "Manage File Checkpoints",
@@ -71,7 +70,7 @@ export function registerCheckpointTools(
     const result = await store.restore(workspace, args.checkpoint_id, {
       paths: args.paths,
       dryRun: args.dry_run,
-      restrictPaths: gemini,
+      restrictPaths: true,
       ...(applying && { beforeRestore: async (preview: { fingerprint: string }) => {
         if (preview.fingerprint !== args.preview_fingerprint) {
           throw new WorkspaceError("Checkpoint restore preview changed. Run a new dry run.");

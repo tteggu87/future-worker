@@ -179,9 +179,7 @@ async function runRipgrep(config: WorkspaceConfig, guard: PathGuard, workspace: 
   args.push("-e", options.query, "--", target.absPath);
 
   const { stdout, outputLimited } = await new Promise<{ stdout: string; outputLimited: boolean }>((resolve, reject) => {
-    const env = config.geminiProfile
-      ? { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, NO_COLOR: "1" }
-      : { ...process.env, NO_COLOR: "1" };
+    const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, NO_COLOR: "1" };
     const child = spawn("rg", args, { cwd: workspace.root, env, windowsHide: true });
     let stdout = "";
     let stderr = "";

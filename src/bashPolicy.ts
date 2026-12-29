@@ -149,10 +149,10 @@ function startsWithAllowedPrefix(command: string): boolean {
 }
 
 export function isExpandedGeminiBash(config: WorkspaceConfig): boolean {
-  return Boolean(config.geminiProfile && (
+  return (
     config.geminiBashScope === "workspace" && config.bashMode === "safe" ||
     config.geminiBashScope === "full" && config.bashMode === "full"
-  ));
+  );
 }
 
 export function isWritableGeminiBashWorkspace(config: WorkspaceConfig, workspace: Workspace): boolean {
@@ -164,16 +164,6 @@ export function assertExpandedBashWorkspace(config: WorkspaceConfig, workspace: 
   if (!isWritableGeminiBashWorkspace(config, workspace)) {
     throw new WorkspaceError("Gemini Bash requires an exact registered workspace with write access.");
   }
-}
-
-export function workspaceAllowsFullGeminiBash(config: WorkspaceConfig, workspace: Workspace): boolean {
-  return config.geminiProfile && config.geminiSharedRoute === true && config.bashMode === "safe" && config.geminiBashScope === "workspace" &&
-    config.geminiBashFullRoots?.includes(workspace.root) === true && isWritableGeminiBashWorkspace(config, workspace);
-}
-
-export function isMacSharedWorkspaceBash(config: WorkspaceConfig): boolean {
-  return process.platform === "darwin" && config.geminiSharedRoute === true && isExpandedGeminiBash(config) &&
-    config.geminiBashScope === "workspace";
 }
 
 export function assertSafeCommand(config: WorkspaceConfig, command: string): void {
@@ -193,7 +183,6 @@ export function assertSafeCommand(config: WorkspaceConfig, command: string): voi
       );
     }
   }
-  if (isMacSharedWorkspaceBash(config) && normalized === "npm run smoke") return;
   if (!startsWithAllowedPrefix(normalized)) {
     throw new WorkspaceError(
       `Command is not in the safe bash allowlist: ${normalized}\n` +

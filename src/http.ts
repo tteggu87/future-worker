@@ -78,7 +78,6 @@ export async function startBackend({
     ], contextDir),
     contextDir,
     exposeAbsolutePaths: false,
-    geminiProfile: true,
     geminiWritableRoots: writableRoots,
     visualQaRoots: visualQa ? (options.visualQaRoots?.length ? [...options.visualQaRoots] : writableRoots) : undefined,
     skillCatalogFile: options.skillCatalogFile,

@@ -31,7 +31,7 @@ export function registerStatusTool(
   if (!kinds.length) return;
 
   const checkpointOnly = kinds.length === 1 && kinds[0] === "checkpoints";
-  const workspace_id = checkpointOnly && config.geminiProfile && workspaces.requiresWorkspaceId()
+  const workspace_id = checkpointOnly && workspaces.requiresWorkspaceId()
     ? z.string().min(1)
     : z.string().optional();
   const readers = createWorkspaceJobReaders(config, options);

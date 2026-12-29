@@ -38,7 +38,6 @@ export interface ServerOptions {
   writableRoots?: readonly string[];
   bashMode?: BashMode;
   bashFull: boolean;
-  bashFullRoots?: readonly string[];
   maxBashTimeoutMs?: number;
   analysisEnabled?: boolean;
   checkpoints?: readonly CheckpointConfig[];
@@ -79,7 +78,6 @@ export function createFutureWorkerServer(options: ServerOptions): McpServer {
   const writableRoots = options.write
     ? (options.writableRoots?.length ? [...options.writableRoots] : allowedRoots)
     : [];
-  const bashFullRoots = options.bashFullRoots?.length ? [...options.bashFullRoots] : undefined;
   const contextDir = ".ai-bridge";
   const config: WorkspaceConfig = {
     defaultRoot: options.root,
@@ -93,11 +91,7 @@ export function createFutureWorkerServer(options: ServerOptions): McpServer {
     ], contextDir),
     contextDir,
     exposeAbsolutePaths: false,
-    geminiProfile: true,
-    geminiMode: options.write ? "full" : "standard",
-    geminiFileTools: "batch",
     geminiWritableRoots: writableRoots,
-    geminiBashFullRoots: bashFullRoots,
     geminiCheckpointRestoreRoots: options.checkpointRestoreRoots ?? (options.checkpoints?.length ? writableRoots : undefined),
     visualQaRoots: options.visualQaRoots,
     checkpoints: options.checkpoints,

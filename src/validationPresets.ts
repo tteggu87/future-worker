@@ -70,10 +70,8 @@ export interface ValidationPresetResult {
   stopReason?: "timeout" | "output_limit" | "cancelled";
 }
 
-function enabled(config: WorkspaceConfig): boolean {
-  return (process.platform === "darwin" || process.platform === "linux") &&
-    !config.geminiProfile && config.bashMode !== "off" &&
-    !config.bashSessionId && !config.requireBashSession;
+function enabled(_config: WorkspaceConfig): boolean {
+  return false;
 }
 
 function readOperatorFile(config: WorkspaceConfig, filename: string): Buffer {

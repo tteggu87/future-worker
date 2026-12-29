@@ -74,7 +74,6 @@ fs.writeFileSync(path.join(outDir, "home-desktop.webp"), data);
     blockedGlobs: DEFAULT_BLOCKED_GLOBS,
     contextDir: ".ai-bridge",
     exposeAbsolutePaths: false,
-    geminiProfile: true,
     geminiWritableRoots: [workspace],
     visualQaRoots: [workspace],
     writeMode: "workspace",

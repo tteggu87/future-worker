@@ -53,9 +53,7 @@ function packageCommand(runner: PackageRunner, script: string): string {
 async function packageRecommendations(config: WorkspaceConfig, guard: PathGuard, workspace: Workspace): Promise<AnalysisCommandRecommendation[]> {
   try {
     const resolved = guard.resolve(workspace, "package.json");
-    const text = config.geminiProfile
-      ? (await readBoundedText(guard, workspace, resolved.absPath, resolved.relPath, textScanByteLimit(config))).text
-      : await fsp.readFile(resolved.absPath, "utf8");
+    const text = (await readBoundedText(guard, workspace, resolved.absPath, resolved.relPath, textScanByteLimit(config))).text;
     const parsed = JSON.parse(text);
     const scripts = parsed?.scripts && typeof parsed.scripts === "object" ? parsed.scripts : {};
     const runner = await packageRunner(guard, workspace, parsed);

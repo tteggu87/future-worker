@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { checkpointConfigurations, effectiveGeminiFileTools, type WorkspaceConfig } from "../config.js";
+import { checkpointConfigurations, type WorkspaceConfig } from "../config.js";
 import { fileDigest, readFileImage, type FileImage } from "../fileImages.js";
 import { publishFileChanges } from "../filePublish.js";
 import { makeUnifiedDiff, partialEditLimit, recordFileMutation, withFileWriteLocks, type FileMutationJournal } from "../fsOps.js";
@@ -31,11 +31,6 @@ type PatchFileReceipt =
   | { path: string; status: "created" | "updated"; sha256_after: string }
   | { path: string; status: "deleted"; sha256_after: null }
   | { path: string; status: "unchanged"; sha256_at_check: string | null };
-
-function includeDirectPatchReceipts(config: WorkspaceConfig): boolean {
-  const mode = effectiveGeminiFileTools(config);
-  return mode === "batch" || mode === "compact";
-}
 
 export interface GeminiTextChange {
   path: string;
@@ -164,7 +159,7 @@ function assertUniquePaths(paths: readonly string[]): void {
 }
 
 function assertPatchAllowed(config: WorkspaceConfig, workspace: Workspace, journal: FileMutationJournal | undefined): void {
-  if (!config.geminiProfile || config.writeMode !== "workspace" || !config.geminiWritableRoots?.includes(workspace.root)) {
+  if (config.writeMode !== "workspace" || !config.geminiWritableRoots?.includes(workspace.root)) {
     throw new WorkspaceError("This workspace is not writable.");
   }
   if (!journal && checkpointConfigurations(config).some(({ root }) =>
@@ -370,7 +365,7 @@ async function applyVerifiedTextPatch(
         additions: targets.reduce((sum, target) => sum + target.additions, 0),
         deletions: targets.reduce((sum, target) => sum + target.deletions, 0)
       }, { createParents, dryRun: review?.dryRun,
-        includeReceipts: expected !== undefined && review === undefined && includeDirectPatchReceipts(config) });
+        includeReceipts: expected !== undefined && review === undefined });
     });
   } catch (error) {
     if (error instanceof WorkspaceError) throw error;
@@ -497,7 +492,7 @@ export async function applyGeminiEdits(
         diff, additions, deletions,
         ...(statsIncomplete ? { statsIncomplete: true } : {}),
         ...(previewTruncated ? { previewTruncated: true } : {})
-      }, { createParents: hasCreates, includeReceipts: includeDirectPatchReceipts(config) });
+      }, { createParents: hasCreates, includeReceipts: true });
     });
   } catch (error) {
     if (error instanceof WorkspaceError) throw error;

@@ -75,7 +75,7 @@ async function readRegular(filename: string, before: Stats): Promise<Buffer> {
 }
 
 export async function readGeminiSnapshotTarget(
-  config: Pick<WorkspaceConfig, "allowedRoots" | "blockedGlobs" | "contextDir" | "geminiProfile" | "exposeAbsolutePaths">,
+  config: Pick<WorkspaceConfig, "allowedRoots" | "blockedGlobs" | "contextDir" | "exposeAbsolutePaths">,
   root: string,
   target: string
 ): Promise<Buffer | undefined> {

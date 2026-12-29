@@ -25,7 +25,7 @@ const GLOBAL_SKIPPED_MEDIA_EXT = /\.(?:mp4|mov|webm|mkv|avi|mp3|wav|ogg|woff2?|t
 const UTF8 = { fatal: true, ignoreBOM: true };
 
 type CatalogConfig = Pick<WorkspaceConfig,
-  "allowedRoots" | "blockedGlobs" | "contextDir" | "exposeAbsolutePaths" | "geminiProfile" | "skillCatalogFile" | "skillsDir">;
+  "allowedRoots" | "blockedGlobs" | "contextDir" | "exposeAbsolutePaths" | "skillCatalogFile" | "skillsDir">;
 
 const catalogPolicy = z.strictObject({
   version: z.literal(1),

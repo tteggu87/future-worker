@@ -206,7 +206,7 @@ export function registerBashTool(
   requestSignal?: AbortSignal, recordTermination?: BashTerminationObserver, bashJobs?: BashJobManager
 ): void {
   const expanded = isExpandedGeminiBash(config);
-  const diagnostics = config.geminiProfile && !expanded;
+  const diagnostics = !expanded;
   const fullBash = expanded && config.geminiBashScope === "full";
   const acceptsBatch = expanded;
   const supportsBackground = Boolean(expanded && bashJobs);
@@ -214,7 +214,6 @@ export function registerBashTool(
   const maxBatchCommandChars = fullBash ? 16_384 : 1024;
   const syncMaxTimeoutMs = Math.min(config.maxBashTimeoutMs, MAX_BASH_TIMEOUT_MS);
   const command = z.string().min(1).max(16_384).describe("Command to run.");
-  const scopedFull = Boolean(config.geminiBashFullRoots?.length);
   const bgHint = supportsBackground
     ? ` For long-running commands (>60s, up to ${BASH_JOB_MAX_TIMEOUT_MS} ms), pass background=true with command: waits up to wait_ms (default ${BASH_JOB_DEFAULT_WAIT_MS} ms) and detaches to a bash_* job_id if still running.`
     : "";
@@ -225,8 +224,6 @@ export function registerBashTool(
         ? `Run one of these fixed workspace diagnostics: ${GEMINI_SAFE_BASH_COMMAND_NAMES.join(", ")}. Use cwd to select a directory relative to the registered workspace. Use tree to list files.`
         : fullBash
         ? `Run host shell commands in an operator-approved writable workspace. Provide either one command (command) or 1 to ${maxBatchCommands} ordered commands (commands) sharing one cwd and execution timeout; a batch stops after the first failure.${bgHint}`
-        : scopedFull
-        ? `Check the Bash mode in list_workspaces. Use command for one host shell command in a full workspace, or an allowlisted check in a safe workspace. Use commands for a batch of up to ${maxBatchCommands} allowlisted checks.${bgHint}`
         : acceptsBatch
         ? `Run allowlisted checks in an operator-approved writable workspace. Provide either one command (command) or 1 to ${maxBatchCommands} commands in order (commands). A batch shares one execution timeout and stops after the first failure.${bgHint}`
         : "Run an allowlisted build, test, or visual QA command in an operator-approved writable workspace. Run each command separately.",

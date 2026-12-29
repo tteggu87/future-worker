@@ -93,12 +93,11 @@ export class WorkspaceManager {
   ) {}
 
   requiresWorkspaceId(): boolean {
-    return this.config.geminiProfile && (this.config.allowedRoots.length > 1 || this.config.requireWorkspaceId === true);
+    return this.config.allowedRoots.length > 1 || this.config.requireWorkspaceId === true;
   }
 
   private allowsRoot(root: string): boolean {
-    return this.config.allowedRoots.some((allowedRoot) =>
-      this.config.geminiProfile ? root === allowedRoot : isSubpath(root, allowedRoot));
+    return this.config.allowedRoots.some((allowedRoot) => root === allowedRoot);
   }
 
   private rootAvailable(root: string): boolean {
@@ -205,17 +204,15 @@ export class WorkspaceManager {
 }
 
 export class PathGuard {
-  constructor(private readonly config: Pick<WorkspaceConfig, "blockedGlobs" | "contextDir" | "geminiProfile" | "exposeAbsolutePaths">) {}
+  constructor(private readonly config: Pick<WorkspaceConfig, "blockedGlobs" | "contextDir" | "exposeAbsolutePaths">) {}
 
   isBlockedRelativePath(relPath: string): boolean {
     const rel = normalizeRelPath(relPath).replace(/^\.\//, "");
     if (!rel || rel === ".") return false;
-    if (this.config.geminiProfile) {
-      const context = this.config.contextDir?.toLowerCase();
-      const candidate = rel.toLowerCase();
-      if (context && (candidate === context || candidate.startsWith(context + "/"))) return true;
-    }
-    const nocase = this.config.geminiProfile && process.platform !== "linux";
+    const context = this.config.contextDir?.toLowerCase();
+    const candidate = rel.toLowerCase();
+    if (context && (candidate === context || candidate.startsWith(context + "/"))) return true;
+    const nocase = process.platform !== "linux";
     return this.config.blockedGlobs.some((glob) =>
       minimatch(rel, glob, { dot: true, nocase, matchBase: false }) ||
       minimatch(path.basename(rel), glob, { dot: true, nocase, matchBase: true })
@@ -230,7 +227,7 @@ export class PathGuard {
 
   resolve(workspace: Workspace, inputPath = ".", options: { forWrite?: boolean } = {}): { absPath: string; relPath: string } {
     const expanded = expandHome(inputPath || ".");
-    if (process.platform === "win32" && this.config.geminiProfile) {
+    if (process.platform === "win32") {
       const name = expanded.replace(/^[a-z]:[\\/]/i, "");
       if (/^[\\/]/.test(name) || name.split(/[\\/]+/).some((part) =>
         part !== "." && part !== ".." && (/[<>:"|?*\u0000-\u001f]|[. ]$/.test(part) ||
@@ -268,7 +265,7 @@ export class PathGuard {
       }
       const realRel = displayPath(realTarget, workspace.root);
       this.assertNotBlocked(realRel);
-      if (this.config.geminiProfile) this.assertSingleLinkFile(fs.statSync(realTarget));
+      this.assertSingleLinkFile(fs.statSync(realTarget));
 
     }
 
@@ -295,7 +292,7 @@ export class PathGuard {
   }
 
   assertSingleLinkFile(stat: fs.Stats): void {
-    if (this.config.geminiProfile && stat.isFile() && stat.nlink !== 1) {
+    if (stat.isFile() && stat.nlink !== 1) {
       throw new WorkspaceError("Gemini cannot access a hard-linked workspace file.");
     }
   }

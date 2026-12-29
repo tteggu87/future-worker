@@ -14,8 +14,7 @@ import {
   assertBashSession,
   assertExpandedBashWorkspace,
   assertSafeCommand,
-  isWritableGeminiBashWorkspace,
-  workspaceAllowsFullGeminiBash
+  isWritableGeminiBashWorkspace
 } from "./bashPolicy.js";
 import { terminateExpandedWindowsProcessTree, terminateProcessTree } from "./bashOps.js";
 import { HeadTailStreamBuffer } from "./bashStreamBuffer.js";
@@ -206,11 +205,8 @@ export class BashJobManager {
     }
   }
 
-  private effectiveModeFor(config: WorkspaceConfig, workspace: Workspace, liveMode: BashMode): BashMode {
-    if (liveMode === "off") return "off";
-    if (liveMode === "full") return "full";
-    const probeConfig: WorkspaceConfig = { ...config, bashMode: "safe", geminiBashScope: "workspace" };
-    return workspaceAllowsFullGeminiBash(probeConfig, workspace) ? "full" : "safe";
+  private effectiveModeFor(_config: WorkspaceConfig, _workspace: Workspace, liveMode: BashMode): BashMode {
+    return liveMode;
   }
 
   private assertAuthorizedWorkspace(config: WorkspaceConfig, workspace: Workspace): void {
@@ -471,8 +467,7 @@ export class BashJobManager {
     let resolveDone!: () => void;
     const done = new Promise<void>(resolve => { resolveDone = resolve; });
 
-    const allowedUnderSafe = effectiveModeAtSpawn === "safe" ||
-      workspaceAllowsFullGeminiBash({ ...config, bashMode: "safe", geminiBashScope: "workspace" }, workspace);
+    const allowedUnderSafe = effectiveModeAtSpawn === "safe";
     const entry: BashJobEntry = {
       jobId,
       workspaceId: workspace.id,

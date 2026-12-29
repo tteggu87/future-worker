@@ -15,8 +15,7 @@ import {
   assertBashSession,
   assertExpandedBashWorkspace,
   assertSafeCommand,
-  isExpandedGeminiBash,
-  workspaceAllowsFullGeminiBash
+  isExpandedGeminiBash
 } from "./bashPolicy.js";
 import type { BashRuntime, WorkspaceConfig } from "./config.js";
 import type { Workspace } from "./guard.js";
@@ -26,9 +25,7 @@ import { redactSensitiveText } from "./redact.js";
 export {
   GEMINI_SAFE_BASH_COMMAND_NAMES,
   isExpandedGeminiBash,
-  isMacSharedWorkspaceBash,
-  isWritableGeminiBashWorkspace,
-  workspaceAllowsFullGeminiBash
+  isWritableGeminiBashWorkspace
 } from "./bashPolicy.js";
 export {
   bashRuntimeStatus,
@@ -154,15 +151,12 @@ export async function runBash(
   options: { cwd?: string; timeoutMs?: number; sessionId?: string; signal?: AbortSignal; batch?: BashBatchBudget } = {}
 ): Promise<BashResult> {
   if (!command?.trim()) throw new WorkspaceError("command is required.");
-  if (!options.batch && workspaceAllowsFullGeminiBash(config, workspace)) {
-    config = { ...config, bashMode: "full", geminiBashScope: "full" };
-  }
   const expanded = isExpandedGeminiBash(config);
   const request = expanded ? options.signal : undefined;
   if (request?.aborted) throw new WorkspaceError("Bash request was cancelled before execution.");
   const bashSessionId = assertBashSession(config, options.sessionId);
   if (expanded) assertExpandedBashWorkspace(config, workspace);
-  const diagnostic = config.geminiProfile && !expanded ? geminiBashInvocation(config, workspace, command) : undefined;
+  const diagnostic = !expanded ? geminiBashInvocation(config, workspace, command) : undefined;
   if (!diagnostic) assertSafeCommand(config, command);
   const cwd = options.batch?.directory.path ?? guard.resolve(workspace, options.cwd ?? ".").absPath;
   const relativeCwd = path.relative(workspace.root, cwd) || ".";

@@ -29,8 +29,7 @@ export interface GitRuntimeStatus {
   bash_runtime?: string;
 }
 
-export function gitEnv(config: WorkspaceConfig): NodeJS.ProcessEnv {
-  if (!config.geminiProfile) return { ...process.env, NO_COLOR: "1" };
+export function gitEnv(_config: WorkspaceConfig): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
     NO_COLOR: "1",
     GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null",
@@ -43,8 +42,7 @@ export function gitEnv(config: WorkspaceConfig): NodeJS.ProcessEnv {
   return env;
 }
 
-function gitArgs(config: WorkspaceConfig, args: string[]): string[] {
-  if (!config.geminiProfile) return args;
+function gitArgs(_config: WorkspaceConfig, args: string[]): string[] {
   return ["--literal-pathspecs", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", ...args];
 }
 

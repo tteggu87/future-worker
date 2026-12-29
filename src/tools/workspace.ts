@@ -3,7 +3,7 @@ import path from "node:path";
 import { z } from "zod";
 import { inDegreeByPath } from "../analysis/graph.js";
 import { DEFAULT_ANALYSIS_LIMITS, inspectWorkspace, type StructuredSearchResult, type WorkspaceAnalysis } from "../analysis/index.js";
-import { isWritableGeminiBashWorkspace, workspaceAllowsFullGeminiBash } from "../bashOps.js";
+import { isWritableGeminiBashWorkspace } from "../bashOps.js";
 import { checkpointConfigurations, readScanLimit } from "../config.js";
 import { geminiGitChanges, geminiGitLog } from "../extensions/geminiWorkspace.js";
 import type { PublishedSkills } from "../extensions/skillsCatalog.js";
@@ -236,7 +236,6 @@ export function registerWorkspaceTools(
     const checkpointAvailable = writeAvailable && checkpointStore?.appliesTo(workspace) === true;
     const bashMode = !hasTool("bash") ? "off"
       : config.bashMode === "full" && isWritableGeminiBashWorkspace(config, workspace) ? "full"
-      : config.geminiBashFullRoots?.length && workspaceAllowsFullGeminiBash(config, workspace) ? "full"
       : config.bashMode === "safe" ? "safe" : "off";
     const debate = debateCapability ? debateCapability(workspace) : { enabled: false, available: false };
     const codexTask = codexTaskCapability && writeAvailable ? await codexTaskCapability(workspace) : undefined;
@@ -841,10 +840,7 @@ export function registerWorkspaceTools(
         ? `[Resolved "${loaded.requested_name}" -> "${loaded.skill.name}" (${loaded.skill.source})]\n\n`
         : "";
       const filesText = loaded.files ? supportingFilesText(loaded.files) : "";
-      const bashIsFull = hasTool("bash") && (
-        config.bashMode === "full" ||
-        (workspace ? workspaceAllowsFullGeminiBash(config, workspace) : Boolean(config.geminiBashFullRoots?.length))
-      );
+      const bashIsFull = hasTool("bash") && config.bashMode === "full";
       const scriptsHint = loaded.skill.source === "global" && loaded.skill.has_scripts && bashIsFull
         ? `\n\nSkill scripts root: "$FW_SKILLS_DIR/${loaded.skill.directory}"`
         : "";

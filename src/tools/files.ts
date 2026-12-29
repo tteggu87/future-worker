@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { invalidateWorkspaceAnalysis } from "../analysis/index.js";
-import { checkpointConfigurations, effectiveGeminiFileTools, type WorkspaceConfig } from "../config.js";
+import { checkpointConfigurations, type WorkspaceConfig } from "../config.js";
 import { applyGeminiEdits, applyGeminiPatch } from "../extensions/geminiPatch.js";
 import { WorkspaceError, isSubpath, type Workspace } from "../guard.js";
 import { pathRedactions, redactPathsInText } from "../pathLabels.js";
@@ -34,39 +34,32 @@ export function assertWriteToolAllowed(config: WorkspaceConfig, _relPath: string
 export function registerReadTool(
   register: RegisterTool, { config, guard, workspaces }: WorkspaceToolContext, readWorkspaceId: WorkspaceIdSchema
 ): void {
-  const catalog = effectiveGeminiFileTools(config);
-  const batch = catalog === "batch" || catalog === "compact";
   const singlePath = z.string().min(1).max(4096).describe("File path relative to workspace root.");
   register("read",
     {
       title: "Read File",
-      description: batch
-        ? "Read one file with path, or several known files in the same workspace with one files array. Use exactly one form. Each successful item returns its path, preview and full-file sha256. For related edits, copy each sha256 into the matching apply_patch.changes entry."
-        : "Read one file with path to obtain its preview and full-file sha256.",
+      description: "Read one file with path, or several known files in the same workspace with one files array. Use exactly one form. Each successful item returns its path, preview and full-file sha256. For related edits, copy each sha256 into the matching apply_patch.changes entry.",
       inputSchema: {
         workspace_id: readWorkspaceId,
-        path: batch ? singlePath.optional() : singlePath,
-        ...(batch && { files: batchReadFiles.optional() }),
+        path: singlePath.optional(),
+        files: batchReadFiles.optional(),
         ...readViewFields,
         ranges: readRanges.optional().describe("Read up to 32 inclusive line ranges from one path in the given order. Use instead of other selectors."),
-        max_bytes: z.number().int().min(1000).max(2_000_000).optional().describe(batch
-          ? "Maximum preview bytes shared by all requested files. Defaults to 64,000 bytes, bounded by server policy. With files, put line ranges and mode on each entry."
-          : "Maximum returned preview bytes. Defaults to 64,000 bytes with up to 16 KiB per line. Capped by server config.")
+        max_bytes: z.number().int().min(1000).max(2_000_000).optional().describe(
+          "Maximum preview bytes shared by all requested files. Defaults to 64,000 bytes, bounded by server policy. With files, put line ranges and mode on each entry.")
       },
       annotations: READ_ONLY_ANNOTATIONS
     },
     async (args) => {
       const workspace = workspaces.getWorkspace(args.workspace_id);
       const paths = config.exposeAbsolutePaths ? [] : pathRedactions(config, { root: workspace.root, workspace_id: workspace.id });
-      if (batch) {
-        if ((args.path === undefined) === (args.files === undefined)) throw new WorkspaceError("Provide exactly one of path or files.");
-        if (args.files !== undefined) {
-          if (args.ranges || Object.keys(readViewFields).some(key => args[key] !== undefined)) {
-            throw new WorkspaceError("With files, put all line selections on the file entries.");
-          }
-          return readBatchToolResult(config, guard, workspace, args.files, args.max_bytes,
-            paths.length ? text => redactPathsInText(text, paths) : undefined);
+      if ((args.path === undefined) === (args.files === undefined)) throw new WorkspaceError("Provide exactly one of path or files.");
+      if (args.files !== undefined) {
+        if (args.ranges || Object.keys(readViewFields).some(key => args[key] !== undefined)) {
+          throw new WorkspaceError("With files, put all line selections on the file entries.");
         }
+        return readBatchToolResult(config, guard, workspace, args.files, args.max_bytes,
+          paths.length ? text => redactPathsInText(text, paths) : undefined);
       }
       validateView(args);
       const snapshot = await prepareTextPreviewSnapshot(config, guard, workspace, args.path, {

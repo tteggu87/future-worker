@@ -749,7 +749,6 @@ test('git log accepts UTC Z commit dates and shared gitOps helpers prioritize lo
       maxWriteBytes: 64 * 1024,
       bashMode: 'off',
       writeMode: 'off',
-      geminiProfile: true,
       exposeAbsolutePaths: false
     };
     const workspace = { id: workspace_id, name: 'app', root };
