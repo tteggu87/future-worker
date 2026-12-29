@@ -317,35 +317,7 @@ export class BashJobManager {
     };
   }
 
-  async submit(
-    config: WorkspaceConfig,
-    guard: PathGuard,
-    workspace: Workspace,
-    input: { command: string; cwd?: string; timeoutMs?: number; operationId?: string; signal?: AbortSignal }
-  ): Promise<BashJobSnapshot> {
-    if (this.closing) throw new WorkspaceError("Background Bash is shutting down.");
-    this.syncPolicy();
-    this.prune();
-
-    const command = input.command;
-    if (!command?.trim()) throw new WorkspaceError("command is required.");
-    this.assertAuthorizedWorkspace(config, workspace);
-
-    const liveModeInitial = this.resolveBashMode();
-    const effectiveModeInitial = this.effectiveModeFor(config, workspace, liveModeInitial);
-    if (effectiveModeInitial === "off") {
-      throw new WorkspaceError("Bash is disabled by runtime policy.");
-    }
-    const effectiveConfigInitial: WorkspaceConfig = {
-      ...config,
-      bashMode: effectiveModeInitial,
-      geminiBashScope: effectiveModeInitial === "full" ? "full" : "workspace"
-    };
-    assertBashSession(effectiveConfigInitial);
-    assertExpandedBashWorkspace(effectiveConfigInitial, workspace);
-    assertSafeCommand(effectiveConfigInitial, command);
-
-    const cwdAbs = guard.resolve(workspace, input.cwd ?? ".").absPath;
+  private assertCwdDirectory(cwdAbs: string): void {
     let cwdIsDir = false;
     try {
       cwdIsDir = fs.statSync(cwdAbs).isDirectory();
@@ -355,6 +327,82 @@ export class BashJobManager {
     if (!cwdIsDir) {
       throw new WorkspaceError("Bash cwd must be an existing workspace directory.");
     }
+  }
+
+  private findDuplicateOperation(operationKey: string | undefined, fingerprint: string | undefined): BashJobSnapshot | undefined {
+    if (!operationKey) return undefined;
+    const existingId = this.operations.get(operationKey);
+    const existing = existingId ? this.jobs.get(existingId) : undefined;
+    if (!existing) return undefined;
+    if (existing.requestFingerprint !== fingerprint) {
+      throw new WorkspaceError("This operation_id was already used for a different background Bash command.");
+    }
+    return this.snapshot(existing, true);
+  }
+
+  private assertConcurrencyLimit(): void {
+    let runningCount = 0;
+    for (const existing of this.jobs.values()) {
+      if (existing.status === "running") runningCount += 1;
+    }
+    if (runningCount >= MAX_CONCURRENT_JOBS) {
+      throw new WorkspaceError(`At most ${MAX_CONCURRENT_JOBS} background Bash jobs can run concurrently. Wait for or cancel an active job.`);
+    }
+  }
+
+  private resolveEffectiveBashConfig(config: WorkspaceConfig, workspace: Workspace): {
+    effectiveMode: Exclude<BashMode, "off">;
+    effectiveConfig: WorkspaceConfig;
+  } {
+    const liveMode = this.resolveBashMode();
+    const effectiveMode = this.effectiveModeFor(config, workspace, liveMode);
+    if (effectiveMode === "off") {
+      throw new WorkspaceError("Bash is disabled by runtime policy.");
+    }
+    const effectiveConfig: WorkspaceConfig = {
+      ...config,
+      bashMode: effectiveMode,
+      geminiBashScope: effectiveMode === "full" ? "full" : "workspace"
+    };
+    assertBashSession(effectiveConfig);
+    assertExpandedBashWorkspace(effectiveConfig, workspace);
+    return { effectiveMode, effectiveConfig };
+  }
+
+  private async prepareBashJobExecution(
+    config: WorkspaceConfig,
+    guard: PathGuard,
+    workspace: Workspace,
+    input: { command: string; cwd?: string; timeoutMs?: number; operationId?: string; signal?: AbortSignal }
+  ): Promise<
+    | { duplicate: BashJobSnapshot }
+    | {
+        command: string;
+        cwdAbs: string;
+        relativeCwd: string;
+        timeoutMs: number;
+        operationKey?: string;
+        fingerprint?: string;
+        windows: boolean;
+        invocation: BashInvocation;
+        env: NodeJS.ProcessEnv;
+        effectiveModeAtSpawn: Exclude<BashMode, "off">;
+        effectiveConfigAtSpawn: WorkspaceConfig;
+      }
+  > {
+    if (this.closing) throw new WorkspaceError("Background Bash is shutting down.");
+    this.syncPolicy();
+    this.prune();
+
+    const command = input.command;
+    if (!command?.trim()) throw new WorkspaceError("command is required.");
+    this.assertAuthorizedWorkspace(config, workspace);
+
+    const { effectiveConfig: effectiveConfigInitial } = this.resolveEffectiveBashConfig(config, workspace);
+    assertSafeCommand(effectiveConfigInitial, command);
+
+    const cwdAbs = guard.resolve(workspace, input.cwd ?? ".").absPath;
+    this.assertCwdDirectory(cwdAbs);
     const relativeCwd = path.relative(workspace.root, cwdAbs) || ".";
     const timeoutMs = Math.max(1_000, Math.min(input.timeoutMs ?? BASH_JOB_DEFAULT_TIMEOUT_MS, BASH_JOB_MAX_TIMEOUT_MS));
 
@@ -365,24 +413,9 @@ export class BashJobManager {
           .digest("hex")
       : undefined;
 
-    if (operationKey) {
-      const existingId = this.operations.get(operationKey);
-      const existing = existingId ? this.jobs.get(existingId) : undefined;
-      if (existing) {
-        if (existing.requestFingerprint !== fingerprint) {
-          throw new WorkspaceError("This operation_id was already used for a different background Bash command.");
-        }
-        return this.snapshot(existing, true);
-      }
-    }
-
-    let runningCount = 0;
-    for (const existing of this.jobs.values()) {
-      if (existing.status === "running") runningCount += 1;
-    }
-    if (runningCount >= MAX_CONCURRENT_JOBS) {
-      throw new WorkspaceError(`At most ${MAX_CONCURRENT_JOBS} background Bash jobs can run concurrently. Wait for or cancel an active job.`);
-    }
+    const initialDuplicate = this.findDuplicateOperation(operationKey, fingerprint);
+    if (initialDuplicate) return { duplicate: initialDuplicate };
+    this.assertConcurrencyLimit();
 
     const windows = process.platform === "win32";
     let invocation: BashInvocation;
@@ -411,53 +444,54 @@ export class BashJobManager {
     // Re-check abort, policy, workspace authorization, concurrency, and idempotency immediately before spawn.
     if (input.signal?.aborted) throw new WorkspaceError("Bash request was cancelled before execution.");
     if (this.closing) throw new WorkspaceError("Background Bash is shutting down.");
-    const liveModeAtSpawn = this.resolveBashMode();
-    const effectiveModeAtSpawn = this.effectiveModeFor(config, workspace, liveModeAtSpawn);
-    if (effectiveModeAtSpawn === "off") {
-      throw new WorkspaceError("Bash is disabled by runtime policy.");
-    }
-    const effectiveConfigAtSpawn: WorkspaceConfig = {
-      ...config,
-      bashMode: effectiveModeAtSpawn,
-      geminiBashScope: effectiveModeAtSpawn === "full" ? "full" : "workspace"
-    };
-    assertBashSession(effectiveConfigAtSpawn);
-    assertExpandedBashWorkspace(effectiveConfigAtSpawn, workspace);
+    const { effectiveMode: effectiveModeAtSpawn, effectiveConfig: effectiveConfigAtSpawn } = this.resolveEffectiveBashConfig(config, workspace);
     assertSafeCommand(effectiveConfigAtSpawn, command);
 
-    if (operationKey) {
-      const existingId = this.operations.get(operationKey);
-      const existing = existingId ? this.jobs.get(existingId) : undefined;
-      if (existing) {
-        if (existing.requestFingerprint !== fingerprint) {
-          throw new WorkspaceError("This operation_id was already used for a different background Bash command.");
-        }
-        return this.snapshot(existing, true);
-      }
-    }
-
-    runningCount = 0;
-    for (const existing of this.jobs.values()) {
-      if (existing.status === "running") runningCount += 1;
-    }
-    if (runningCount >= MAX_CONCURRENT_JOBS) {
-      throw new WorkspaceError(`At most ${MAX_CONCURRENT_JOBS} background Bash jobs can run concurrently. Wait for or cancel an active job.`);
-    }
+    const spawnDuplicate = this.findDuplicateOperation(operationKey, fingerprint);
+    if (spawnDuplicate) return { duplicate: spawnDuplicate };
+    this.assertConcurrencyLimit();
 
     const cwdAtSpawn = guard.resolve(workspace, input.cwd ?? ".").absPath;
     if (cwdAtSpawn !== cwdAbs) {
       throw new WorkspaceError("Bash cwd changed before execution.");
     }
-    let cwdStillDir = false;
-    try {
-      cwdStillDir = fs.statSync(cwdAtSpawn).isDirectory();
-    } catch {
-      cwdStillDir = false;
-    }
-    if (!cwdStillDir) {
-      throw new WorkspaceError("Bash cwd must be an existing workspace directory.");
-    }
+    this.assertCwdDirectory(cwdAtSpawn);
 
+    return {
+      command,
+      cwdAbs,
+      relativeCwd,
+      timeoutMs,
+      operationKey,
+      fingerprint,
+      windows,
+      invocation,
+      env,
+      effectiveModeAtSpawn,
+      effectiveConfigAtSpawn
+    };
+  }
+
+  private spawnManagedBashJob(
+    workspace: Workspace,
+    prepared: {
+      command: string;
+      cwdAbs: string;
+      relativeCwd: string;
+      timeoutMs: number;
+      operationKey?: string;
+      fingerprint?: string;
+      windows: boolean;
+      invocation: BashInvocation;
+      env: NodeJS.ProcessEnv;
+      effectiveModeAtSpawn: Exclude<BashMode, "off">;
+      effectiveConfigAtSpawn: WorkspaceConfig;
+    }
+  ): BashJobSnapshot {
+    const {
+      command, cwdAbs, relativeCwd, timeoutMs, operationKey, fingerprint,
+      windows, invocation, env, effectiveModeAtSpawn, effectiveConfigAtSpawn
+    } = prepared;
     const paths = expandedBashPaths(effectiveConfigAtSpawn, workspace);
     const displayCommand = redactSensitiveText(redactPathsInText(command, paths, windows));
     const jobId = `bash_${randomBytes(12).toString("hex")}`;
@@ -628,6 +662,17 @@ export class BashJobManager {
 
     this.updatePolicyTimer();
     return this.snapshot(entry);
+  }
+
+  async submit(
+    config: WorkspaceConfig,
+    guard: PathGuard,
+    workspace: Workspace,
+    input: { command: string; cwd?: string; timeoutMs?: number; operationId?: string; signal?: AbortSignal }
+  ): Promise<BashJobSnapshot> {
+    const prepared = await this.prepareBashJobExecution(config, guard, workspace, input);
+    if ("duplicate" in prepared) return prepared.duplicate;
+    return this.spawnManagedBashJob(workspace, prepared);
   }
 
   private find(config: WorkspaceConfig, workspace: Workspace, jobId: string): BashJobEntry {
