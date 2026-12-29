@@ -784,5 +784,17 @@ test('git log accepts UTC Z commit dates and shared gitOps helpers prioritize lo
     assert.equal(explicitLock.error, undefined);
     assert.match(explicitLock.diff, /"version":"2\.0\.0"/);
     assert.equal(explicitLock.diff.includes('Deferred low-priority diff previews'), false);
+
+    // Blocked files (e.g., tracked .env) are excluded from readGitReviewDiff even when unscoped without lockfile deferral.
+    await writeFile(join(root, '.env'), 'PUBLIC_FLAG=one\n');
+    execFileSync('git', ['add', '.env'], { cwd: root, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'Track env fixture'], { cwd: root, stdio: 'ignore' });
+    await writeFile(join(root, '.env'), 'PUBLIC_FLAG=two\n');
+    const blockedGuard = new PathGuard({ ...config, blockedGlobs: ['**/.env', '**/.env.*'] });
+    const filteredDiff = await readGitReviewDiff({ ...config, blockedGlobs: ['**/.env', '**/.env.*'] }, blockedGuard, workspace);
+    assert.equal(filteredDiff.error, undefined);
+    assert.match(filteredDiff.diff, /return a \+ b \+ 99;/);
+    assert.equal(filteredDiff.diff.includes('PUBLIC_FLAG'), false);
+    assert.equal(filteredDiff.diff.includes('.env'), false);
   }, { inMemory: true });
 });

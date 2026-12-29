@@ -9,31 +9,21 @@ superseded_by: N/A
 
 ## Changed
 
-- **Phase 0 cross-platform CI stabilization (`macOS UTC` & `Windows`) + stabilization plan update (`docs/plans/hardening-cleanup-ux-plan.ko.md`)**:
-  - **UTC `Z` Git log fix**: Moved `GIT_LOG_DATE` (accepting trailing `Z` as well as `[+-]HH:MM`) plus `isLowPriorityDiffPath` and `appendDeferredDiffNote` into `src/gitReview.ts`, updating `src/extensions/geminiWorkspace.ts` so UTC CI runners no longer fail `git log` / `open_workspace` history checks.
-  - **Windows `apply_patch` & checkpoint restore fix**: Omitted `metadata: "current"` on `win32` in `src/extensions/geminiPatch.ts` and `src/extensions/checkpoint.ts` (reporting `bytes_and_mode` in Windows restore previews) so existing-file edits and restores no longer hit Linux-only `/bin/cp` metadata copy errors.
-  - **Windows Git parity**: Added `readGitLogStructured` (`LC_ALL=C`, 20s timeout, POSIX-matching `{ available, commits, reason? }` schema) and `--relative` + `PathGuard`-filtered low-priority lockfile deferral in `src/gitOps.ts`, wired into `src/tools/git.ts` and `src/tools/workspace.ts`.
-  - **Tests & Docs**: Fixed Windows `LocalAppData` state directory in `test/bash-policy.test.mjs`, added UTC `Z` + empty/non-git + shared `gitOps` regression tests in `test/dev-tools.test.mjs`, updated the 4-phase plan with completed Phase 0 and review guardrails, and synced the repository docs and wiki indexes.
+- **Phase 0 Codex review hardening (`src/gitOps.ts`, `src/gitReview.ts`, `src/tools/git.ts`, `src/extensions/checkpoint.ts`)**:
+  - **Fail-closed blocked-path diff filtering**: Removed `--relative` coordinate mismatch in `readGitReviewDiff`, normalized `context.root`-relative paths against `workspace.root` and `PathGuard` with `--no-renames`, failed closed when enumeration truncates or blocked-path filtering exceeds the 16 KiB pathspec cap, and capped individual deferred filenames to 160 chars in `appendDeferredDiffNote`.
+  - **Plumbing-based Git log classification & Windows error propagation**: Replaced English stderr matching in `readGitLogStructured` with `git rev-parse --is-inside-work-tree` + `rev-parse --verify --quiet HEAD^{commit}`, propagated `stats.error`/`preview.error` in the Windows `git diff` handler (`src/tools/git.ts`), and explicitly aligned `expected` metadata verification with `bytes_and_mode` in `src/extensions/checkpoint.ts`.
+  - **Regression test & plan sync**: Added tracked `.env` exclusion regression coverage in `test/dev-tools.test.mjs` and updated `docs/plans/hardening-cleanup-ux-plan.ko.md` and `wiki/_meta/log.md`.
 
-Changed paths (working tree over base commit `90401a0bd6ee6984588c220cf9d894c22482115b`):
+Changed paths (working tree over base commit `99afe9e734dc2453e24ca0f0b40dc5c389a895a0`):
 
-- `docs/CURRENT_STATE.md`
 - `docs/IMPACT_SUMMARY.md`
-- `docs/ROADMAP.md`
-- `docs/plans/README.md`
 - `docs/plans/hardening-cleanup-ux-plan.ko.md`
-- `docs/repo-map/MODULES.md`
 - `docs/repo-map/SYMBOL_GRAPH.md`
 - `src/extensions/checkpoint.ts`
-- `src/extensions/geminiPatch.ts`
-- `src/extensions/geminiWorkspace.ts`
 - `src/gitOps.ts`
 - `src/gitReview.ts`
 - `src/tools/git.ts`
-- `src/tools/workspace.ts`
-- `test/bash-policy.test.mjs`
 - `test/dev-tools.test.mjs`
-- `wiki/_meta/index.md`
 - `wiki/_meta/log.md`
 
 ## Checked Not Changed
@@ -55,6 +45,6 @@ Changed paths (working tree over base commit `90401a0bd6ee6984588c220cf9d894c224
 
 ## Validator Summary
 
-- `npm test` (`npm run build && node --test`) passed **69/69** tests on macOS arm64 (Node.js v24.14.1), including new UTC `Z` Git log, empty/non-git repo, and shared `gitOps` diff-deferral regression tests.
-- Independent `codex_debate` review feedback (`--relative` + `PathGuard` filtering in `readGitReviewDiff`, `LC_ALL=C` + 20s timeout in `readGitLogStructured`) incorporated and verified.
+- `npm test` (`npm run build && node --test`) passed **69/69** tests on macOS arm64 (Node.js v24.14.1), including tracked `.env` exclusion in `readGitReviewDiff`, plumbing-based unborn/non-git `readGitLogStructured`, and UTC `Z` Git log regression checks.
+- Independent `codex_debate` review findings (coordinate alignment without `--relative`, fail-closed `PathGuard` diff filtering, plumbing-based unborn branch detection, Windows diff error propagation, 160-char deferred filename cap, and `bytes_and_mode` verifier alignment) resolved and verified.
 - Repo Docs CLI checks (`repo_docs.py impact`, `repo_docs.py drift`, `repo_docs.py gate --gear full --finalize`, `repo_docs.py gate --verify-finalized`) passed with 0 errors and 0 warnings; receipt recorded in `state/repo_docs_finalize.json`.

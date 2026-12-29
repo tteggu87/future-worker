@@ -624,7 +624,7 @@ export class CheckpointStore implements FileMutationJournal {
             const preserveCurrent = Boolean(current.image && process.platform !== "win32");
             status = native ? "historical" : preserveCurrent ? "current" : "bytes_and_mode";
             if (native && file.provenanceCopy) status = "historical_except_provenance";
-            const expected = native ? backupMetadata : currentMetadata;
+            const expected = native ? backupMetadata : preserveCurrent ? currentMetadata : undefined;
             change.after = {
               data: saved.image.data,
               mode: file.before.mode,

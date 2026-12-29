@@ -55,11 +55,15 @@ export function registerGitTools(
       if (diff) {
         const stats = await readGitReviewStats(config, guard, workspace, args.path, args.staged === true);
         const preview = includeDiff ? await readGitReviewDiff(config, guard, workspace, args.path, args.staged === true) : { diff: "", truncated: false };
+        const diffError = stats.error ?? preview.error;
         structured.diff = {
           additions: stats.additions ?? 0, deletions: stats.deletions ?? 0, changed: stats.changed,
-          staged: args.staged === true, truncated: preview.truncated, ...(includeDiff && { text: preview.diff })
+          staged: args.staged === true, truncated: preview.truncated,
+          ...(includeDiff && { text: preview.diff }),
+          ...(diffError ? { error: diffError } : {})
         };
-        sections.push(["Git diff", `Diff stats: +${stats.additions ?? 0} -${stats.deletions ?? 0}`,
+        sections.push(["Git diff",
+          diffError ? `Git diff error: ${diffError}` : `Diff stats: +${stats.additions ?? 0} -${stats.deletions ?? 0}`,
           includeDiff && preview.diff, preview.truncated && "Diff preview truncated."].filter(Boolean).join("\n"));
       }
       if (log) {

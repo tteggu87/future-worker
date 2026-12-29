@@ -30,7 +30,7 @@ export function appendDeferredDiffNote(diff: string, deferredPaths: readonly str
   if (!deferredPaths.length) return diff;
   const sanitized = deferredPaths
     .slice(0, 8)
-    .map((file) => redactSensitiveText(file.replace(/[\x00-\x1f\x7f-\x9f]/g, " ")));
+    .map((file) => redactSensitiveText(file.replace(/[\x00-\x1f\x7f-\x9f]/g, " ")).slice(0, 160));
   const listed = sanitized.join(", ") + (deferredPaths.length > 8 ? `, +${deferredPaths.length - 8} more` : "");
   const note = `[Deferred low-priority diff previews (${deferredPaths.length}): ${listed}. Pass path="<file>" to inspect.]`;
   return diff ? `${diff}\n\n${note}` : note;

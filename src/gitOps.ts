@@ -252,34 +252,52 @@ export async function readGitReviewDiff(
 ): Promise<{ diff: string; truncated: boolean; error?: string }> {
   const context = nearestGitContext(config, guard, workspace, filePath);
   const budget = gitReviewDiffBudget(config.maxOutputBytes);
+  const isAllowedGitFile = (file: string): boolean => {
+    const absolute = path.resolve(context.root, file);
+    const rel = normalizeRelPath(path.relative(workspace.root, absolute));
+    return !path.isAbsolute(file) && rel !== "." && isSubpath(absolute, workspace.root) &&
+      !guard.isBlockedRelativePath(rel) && !guard.isBlockedRelativePath(rel.toLowerCase());
+  };
   try {
     const scope = reviewScope(context);
     let diffPaths: string[] | undefined;
     let deferredPaths: string[] = [];
+    const nameCapture = await runReviewGit(config, context, [
+      "diff", "--name-only", "-z", "--no-ext-diff", "--no-textconv", "--no-renames",
+      ...(staged ? ["--staged"] : []), ...scope
+    ], maxUntrackedCaptureBytes);
+    if (nameCapture.truncated) {
+      return { diff: "", truncated: true };
+    }
+    const changedFiles = [...new Set(reviewGitRecords(nameCapture).filter(Boolean))];
+    if (!changedFiles.length) {
+      return { diff: "", truncated: false };
+    }
+    const allowedFiles = changedFiles.filter(isAllowedGitFile);
+    const blockedRemoved = allowedFiles.length < changedFiles.length;
+    if (!allowedFiles.length) {
+      return { diff: "", truncated: false };
+    }
     if (!scope.length) {
-      const nameCapture = await runReviewGit(config, context, [
-        "diff", "--name-only", "-z", "--relative", "--no-ext-diff", "--no-textconv",
-        ...(staged ? ["--staged"] : [])
-      ], maxUntrackedCaptureBytes);
-      if (!nameCapture.truncated) {
-        const changedFiles = [...new Set(reviewGitRecords(nameCapture).filter((file) =>
-          Boolean(file) &&
-          !path.isAbsolute(file) &&
-          !file.split("/").some((part) => part === "" || part === "." || part === "..") &&
-          !guard.isBlockedRelativePath(file) &&
-          !guard.isBlockedRelativePath(file.toLowerCase())
-        ))];
-        const primary = changedFiles.filter((file) => !isLowPriorityDiffPath(file));
-        const deferred = primary.length > 0 ? changedFiles.filter((file) => isLowPriorityDiffPath(file)) : [];
-        const pathSpecBytes = primary.reduce((sum, file) => sum + Buffer.byteLength(file) + 1, 0);
-        if (deferred.length > 0 && pathSpecBytes <= 16 * 1024) {
-          diffPaths = primary;
+      const primary = allowedFiles.filter((file) => !isLowPriorityDiffPath(file));
+      const deferred = primary.length > 0 ? allowedFiles.filter((file) => isLowPriorityDiffPath(file)) : [];
+      const selected = deferred.length > 0 ? primary : allowedFiles;
+      const pathSpecBytes = selected.reduce((sum, file) => sum + Buffer.byteLength(file) + 1, 0);
+      if (pathSpecBytes <= 16 * 1024) {
+        if (deferred.length > 0 || blockedRemoved) {
+          diffPaths = selected;
           deferredPaths = deferred;
         }
+      } else if (blockedRemoved) {
+        return { diff: "", truncated: true };
       }
+    } else if (blockedRemoved) {
+      const pathSpecBytes = allowedFiles.reduce((sum, file) => sum + Buffer.byteLength(file) + 1, 0);
+      if (pathSpecBytes <= 16 * 1024) diffPaths = allowedFiles;
+      else return { diff: "", truncated: true };
     }
     const capture = await runReviewGit(config, context, [
-      "diff", "--no-color", "--no-ext-diff", "--no-textconv",
+      "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
       ...(staged ? ["--staged"] : []), ...(diffPaths ? ["--", ...diffPaths] : scope)
     ], budget);
     const formatted = formatReviewDiff(capture, budget);
@@ -397,27 +415,41 @@ export interface StructuredGitLog {
 
 export function readGitLogStructured(config: WorkspaceConfig, workspace: Workspace, limit = 5): StructuredGitLog {
   const count = Number.isInteger(limit) ? Math.max(1, Math.min(10, limit)) : 5;
+  const executable = gitExecutable(config);
+  const env = { ...gitEnv(config), LANG: "C", LC_ALL: "C" };
+  const inside = spawnSync(
+    executable,
+    gitArgs(config, ["rev-parse", "--is-inside-work-tree"]),
+    { cwd: workspace.root, encoding: "utf8", maxBuffer: 4 * 1024, timeout: gitReviewTimeoutMs, env, windowsHide: true }
+  );
+  if (inside.error || inside.status !== 0 || inside.stdout.trim() !== "true") {
+    return { available: false, commits: [], reason: "unavailable" };
+  }
+  const head = spawnSync(
+    executable,
+    gitArgs(config, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]),
+    { cwd: workspace.root, encoding: "utf8", maxBuffer: 4 * 1024, timeout: gitReviewTimeoutMs, env, windowsHide: true }
+  );
+  if (head.error) return { available: false, commits: [], reason: "unavailable" };
+  if (head.status !== 0) return { available: true, commits: [] };
+  const headOid = head.stdout.trim();
+  if (!gitLogObjectId.test(headOid)) return { available: false, commits: [], reason: "unavailable" };
   const result = spawnSync(
-    gitExecutable(config),
+    executable,
     gitArgs(config, [
       "log", "--no-show-signature", "--no-decorate", "-z", `--max-count=${count}`,
-      "--format=%H%x00%cI%x00%s", "--"
+      "--format=%H%x00%cI%x00%s", headOid, "--"
     ]),
     {
       cwd: workspace.root,
       encoding: "buffer",
       maxBuffer: 64 * 1024,
       timeout: gitReviewTimeoutMs,
-      env: { ...gitEnv(config), LANG: "C", LC_ALL: "C" },
+      env,
       windowsHide: true
     }
   );
-  if (result.error) return { available: false, commits: [], reason: "unavailable" };
-  if (result.status !== 0) {
-    const stderr = (result.stderr?.toString("utf8") ?? "").toLowerCase();
-    if (stderr.includes("does not have any commits yet")) return { available: true, commits: [] };
-    return { available: false, commits: [], reason: "unavailable" };
-  }
+  if (result.error || result.status !== 0) return { available: false, commits: [], reason: "unavailable" };
   const output = result.stdout ?? Buffer.alloc(0);
   if (!output.length) return { available: true, commits: [] };
   try {

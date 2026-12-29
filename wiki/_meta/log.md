@@ -12,6 +12,13 @@ This page preserves working context; it is not canonical runtime truth.
 
 ## Entries
 
+### 2026-12-29 - Phase 0 Codex review hardening (fail-closed blocked-path diff filter, plumbing unborn detection, Windows diff error propagation)
+
+- Updated: `src/gitOps.ts`, `src/gitReview.ts`, `src/tools/git.ts`, `src/extensions/checkpoint.ts`, `test/dev-tools.test.mjs`, [stabilization & cleanup plan](../../docs/plans/hardening-cleanup-ux-plan.ko.md), and [impact summary](../../docs/IMPACT_SUMMARY.md).
+- Summary: Addressed independent `codex_debate` findings over `99afe9e` (which already passed GitHub Actions Run #52481504665 on macOS + Windows): removed `--relative` mismatch and enforced fail-closed `PathGuard` blocked-path filtering with `--no-renames` in `readGitReviewDiff`, capped deferred filenames to 160 chars in `appendDeferredDiffNote`, switched `readGitLogStructured` unborn detection from English stderr matching to `rev-parse` plumbing, propagated Windows diff errors in `src/tools/git.ts`, and aligned `checkpoint.ts` verifier with `bytes_and_mode`.
+- Evidence: Host `npm test` passed **69/69** tests (macOS arm64, Node.js v24.14.1) and `repo_docs.py gate --gear full --finalize` passed with 0 errors and 0 warnings.
+- Next check: Confirm GitHub Actions macOS + Windows CI green on pushed commit, sync & restart `FutureWorker-Aside/runtime`, then start Phase 1 Step 1.1 (`test/drive-publisher.test.mjs`).
+
 ### 2026-12-29 - Phase 0 cross-platform CI stabilization (macOS UTC Git log + Windows apply_patch/checkpoint/git parity) & plan refinement
 
 - Updated: `src/gitReview.ts`, `src/gitOps.ts`, `src/extensions/{geminiWorkspace,geminiPatch,checkpoint}.ts`, `src/tools/{git,workspace}.ts`, `test/{bash-policy,dev-tools}.test.mjs`, [current state](../../docs/CURRENT_STATE.md), [module map](../../docs/repo-map/MODULES.md), [symbol graph](../../docs/repo-map/SYMBOL_GRAPH.md), [stabilization & cleanup plan](../../docs/plans/hardening-cleanup-ux-plan.ko.md), [plans index](../../docs/plans/README.md), [impact summary](../../docs/IMPACT_SUMMARY.md), and [memory index](index.md).
