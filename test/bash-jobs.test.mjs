@@ -255,7 +255,7 @@ test('async background bash enforces dynamic bash-policy kill switch (full->safe
   t.after(async () => {
     await client.close();
     await backend.close();
-    await rm(scratch, { recursive: true, force: true });
+    await rm(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
 
   const wsId = (await client.callTool({ name: 'list_workspaces' })).structuredContent.available_roots[0].workspace_id;
