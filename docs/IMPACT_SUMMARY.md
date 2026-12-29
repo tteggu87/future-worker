@@ -9,22 +9,17 @@ superseded_by: N/A
 
 ## Changed
 
-- **Milestone 2 — Phase 3 (`src/compat.ts` consolidation + `geminiProfile`/dead-field removal) & Phase 4 (`bin/setup.mjs` privilege-ordered UX) + Windows `bash-jobs` EBUSY fix**:
-  - **Step 3.1 (`2d6d968`)**: Created `src/compat.ts` centralizing all 12 legacy `CODEXPRO_*` compatibility definitions (env fallbacks, Visual QA dual-emit, VM protocol markers, Git auth env, reserved branch prefixes) across 7 `src/` modules with 100% backwards compatibility.
-  - **Step 3.2 (`f569dd5`)**: Removed always-true `geminiProfile` branches and dead fields (`geminiMode`, `geminiFileTools`, `effectiveGeminiFileTools`, `geminiSharedRoute`, `isMacSharedWorkspaceBash`, `geminiBashFullRoots`, `bashFullRoots`, `workspaceAllowsFullGeminiBash`) across 20 `src/` and 4 `test/` files (`rg` count = 0), making security invariants unconditional while preserving fail-closed `enabled()` in `src/validationPresets.ts`.
-  - **Step 4.1 (`9b0aac5`)**: Reordered `bin/setup.mjs` permission menu least-to-most privilege (`1/read`, `2/edit`, `s/safe`, `f/full`), mapped legacy `4` to Safe Bash, added uppercase `FULL` confirmation (or `s`/`safe` / Enter re-select) for legacy `3`, and updated `test/setup.test.mjs`, `README.md`, and `README.en.md`.
-  - **Windows CI fix (`5906857`)**: Added `maxRetries: 10, retryDelay: 100` to `rm(scratch, ...)` in `test/bash-jobs.test.mjs` to eliminate the Windows `EBUSY` flake.
+- **Milestone 3 — Phase 2 Batch A (Core hub one-way DAG decomposition, zero behavior change)**:
+  - **A1 (`bb20c7a`)**: Split `src/tools/workspace.ts` (853 -> 265 lines) into `src/tools/workspaceOpen.ts` (366 lines) and `src/tools/workspaceSearch.ts` (291 lines), preserving 100% public exports (`WorkspaceToolOptions`, `registerWorkspaceTools`).
+  - **A2 (`658a0c9`)**: Split `src/extensions/skillsCatalog.ts` (844 -> 422 lines) into `src/extensions/skillsFrontmatter.ts` (335 lines) and `src/extensions/skillsMatcher.ts` (119 lines), preserving all public exports (`SkillScope`, `SkillManifestEntry`, `SkillCatalogWarning`, `SkillResource`, `LoadedPublishedSkill`, `resolveSkillsDir`, `PublishedSkills`, `loadPublishedSkills`).
+  - **A3 (`fe04e0f`)**: Decomposed `BashJobManager.submit()` in `src/bashJobs.ts` into private `prepareBashJobExecution()` and `spawnManagedBashJob()` helpers (no new files, zero behavior change).
 
-Changed paths (since Milestone 1 push `2296321`):
+Changed paths (since Milestone 2 push `0b74874`):
 
-- `src/compat.ts`
-- `src/config.ts`, `src/http.ts`, `src/mcp.ts`, `src/bashPolicy.ts`, `src/bashOps.ts`, `src/bashJobs.ts`, `src/guardedRipgrep.ts`, `src/profileStore.ts`, `src/validationPresets.ts`, `src/searchOps.ts`, `src/gitOps.ts`
-- `src/tools/{bash,checkpoint,files,geminiJobs,git,status,workspace}.ts`
-- `src/extensions/{geminiCodexTasks,geminiJobs,gitPublishEngine}.ts`
-- `src/visualQa/commandAdapter.ts`
-- `bin/setup.mjs`, `README.md`, `README.en.md`
-- `test/{bash-jobs,bash-policy,dev-tools,guarded-ripgrep,optin-extensions,setup}.test.mjs`
-- `docs/CURRENT_STATE.md`, `docs/LAYERS.md`, `docs/repo-map/MODULES.md`, `docs/repo-map/SYMBOL_GRAPH.md`, `docs/IMPACT_SUMMARY.md`, `wiki/_meta/log.md`
+- `src/tools/workspace.ts`, `src/tools/workspaceOpen.ts`, `src/tools/workspaceSearch.ts`
+- `src/extensions/skillsCatalog.ts`, `src/extensions/skillsFrontmatter.ts`, `src/extensions/skillsMatcher.ts`
+- `src/bashJobs.ts`
+- `docs/LAYERS.md`, `docs/repo-map/MODULES.md`, `docs/repo-map/SYMBOL_GRAPH.md`, `docs/IMPACT_SUMMARY.md`, `wiki/_meta/log.md`
 
 ## Checked Not Changed
 

@@ -12,6 +12,13 @@ This page preserves working context; it is not canonical runtime truth.
 
 ## Entries
 
+### 2026-12-29 - Milestone 3 Batch A: Phase 2 one-way DAG split for workspace, skillsCatalog, and bashJobs
+
+- Updated: `src/tools/{workspace,workspaceOpen,workspaceSearch}.ts`, `src/extensions/{skillsCatalog,skillsFrontmatter,skillsMatcher}.ts`, `src/bashJobs.ts`, [layers](../../docs/LAYERS.md), [module map](../../docs/repo-map/MODULES.md), [symbol graph](../../docs/repo-map/SYMBOL_GRAPH.md), and [impact summary](../../docs/IMPACT_SUMMARY.md).
+- Summary: Split `src/tools/workspace.ts` into `workspaceOpen.ts` + `workspaceSearch.ts` (`bb20c7a`), `src/extensions/skillsCatalog.ts` into `skillsFrontmatter.ts` + `skillsMatcher.ts` (`658a0c9`), and `BashJobManager.submit()` into private `prepareBashJobExecution()` + `spawnManagedBashJob()` helpers (`fe04e0f`), preserving 100% public exports with zero caller/test modifications.
+- Evidence: Full `npm test` passed **99/99** after each commit (macOS arm64, Node.js v24.14.1); `repo_docs.py gate --gear full --finalize` passed with 0 errors and 0 warnings.
+- Next check: Execute Milestone 3 Batch B (B1 `geminiDebateRunner`, B2 `geminiJobQueue`, B3 `geminiJobs`, B4 `checkpoint`).
+
 ### 2026-12-29 - Milestone 2: Phase 3 compat/security cleanup + Phase 4 setup UX + Windows EBUSY fix
 
 - Updated: `src/compat.ts`, 20 `src/` and 4 `test/` files, `bin/setup.mjs`, `test/setup.test.mjs`, `test/bash-jobs.test.mjs`, `README.md`, `README.en.md`, [current state](../../docs/CURRENT_STATE.md), [layers](../../docs/LAYERS.md), [module map](../../docs/repo-map/MODULES.md), [symbol graph](../../docs/repo-map/SYMBOL_GRAPH.md), and [impact summary](../../docs/IMPACT_SUMMARY.md).
