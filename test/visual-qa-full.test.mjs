@@ -8,7 +8,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createFutureWorkerServer } from "../dist/mcp.js";
 import { DEFAULT_BLOCKED_GLOBS } from "../dist/config.js";
 import { workspaceIdForRoot } from "../dist/guard.js";
-import { saveWorkspaceProfile } from "../dist/profileStore.js";
+import { loadVisualProfile, profilePathForRoot, saveWorkspaceProfile } from "../dist/profileStore.js";
 import { VisualQa } from "../dist/visualQa/runner.js";
 
 // Valid 1x1 lossless WebP (RIFF + WEBP + VP8L)
@@ -326,5 +326,71 @@ test("status job waits enforce the common schema maximum and the selected backen
   } finally {
     await close();
     fs.rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+test("loadVisualProfile enforces private path, permission, and root boundaries", () => {
+  const workspace = makeTempDir("fw-vp-ws-");
+  const home = makeTempDir("fw-vp-home-");
+  const prevHome = process.env.FUTURE_WORKER_HOME;
+  process.env.FUTURE_WORKER_HOME = home;
+
+  const validPresets = {
+    smoke: {
+      suite: "main",
+      adapter: "command",
+      cwd: ".",
+      timeoutSec: 30,
+      command: { cmd: [process.execPath, "-e", "process.exit(0)"] },
+      allowedShots: ["home-desktop"]
+    }
+  };
+
+  try {
+    const profileFile = saveWorkspaceProfile(workspace, {
+      visualAlias: "demo-app",
+      visualPresets: validPresets
+    });
+    const loaded = loadVisualProfile({ allowedRoots: [workspace] }, workspace);
+    assert.equal(loaded.root, workspace);
+    assert.equal(loaded.visualAlias, "demo-app");
+
+    // Reject profile stored inside an allowed workspace root
+    const nestedHome = path.join(workspace, "nested-home");
+    fs.mkdirSync(nestedHome, { recursive: true, mode: 0o700 });
+    process.env.FUTURE_WORKER_HOME = nestedHome;
+    saveWorkspaceProfile(workspace, { visualAlias: "demo-app", visualPresets: validPresets });
+    assert.throws(
+      () => loadVisualProfile({ allowedRoots: [workspace] }, workspace),
+      /owner-only profile/
+    );
+    process.env.FUTURE_WORKER_HOME = home;
+
+    // Reject group/other readable profile file on POSIX
+    if (process.platform !== "win32") {
+      fs.chmodSync(profileFile, 0o644);
+      assert.throws(
+        () => loadVisualProfile({ allowedRoots: [workspace] }, workspace),
+        /owner-only profile/
+      );
+      fs.chmodSync(profileFile, 0o600);
+    }
+
+    // Reject mismatched root inside profile JSON
+    const parsed = JSON.parse(fs.readFileSync(profileFile, "utf8"));
+    parsed.root = path.join(workspace, "other");
+    fs.writeFileSync(profileFile, JSON.stringify(parsed) + "\n", { mode: 0o600 });
+    assert.throws(
+      () => loadVisualProfile({ allowedRoots: [workspace] }, workspace),
+      /owner-only profile/
+    );
+
+    // Ensure profilePathForRoot still resolves under FUTURE_WORKER_HOME
+    assert.equal(profilePathForRoot(workspace), profileFile);
+  } finally {
+    if (prevHome === undefined) delete process.env.FUTURE_WORKER_HOME;
+    else process.env.FUTURE_WORKER_HOME = prevHome;
+    fs.rmSync(workspace, { recursive: true, force: true });
+    fs.rmSync(home, { recursive: true, force: true });
   }
 });

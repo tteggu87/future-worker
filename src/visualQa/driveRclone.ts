@@ -4,7 +4,7 @@ import path from "node:path";
 import { z } from "zod";
 import { readGeminiPrivateFile } from "../extensions/geminiJobState.js";
 import { WorkspaceError } from "../guard.js";
-import { codexProHome } from "../profileStore.js";
+import { futureWorkerHome } from "../profileStore.js";
 import { captureVisualCommandOutput } from "./process.js";
 
 const id = /^[a-zA-Z0-9_-]{5,200}$/;
@@ -363,10 +363,10 @@ export async function findVisualRcloneConfig(binding: VisualDriveBinding, roots:
 
 export async function connectVisualRcloneDrive(binding: VisualDriveBinding, roots: readonly string[],
                                                signal: AbortSignal, stateDirectory: string,
-                                               futureWorkerHome = codexProHome()): Promise<VisualDriveSink> {
+                                               homeDir = futureWorkerHome()): Promise<VisualDriveSink> {
   signal.throwIfAborted();
   const binary = findVisualRcloneExecutable(roots);
-  const filename = await findVisualRcloneConfig(binding, roots, signal, stateDirectory, futureWorkerHome, binary);
+  const filename = await findVisualRcloneConfig(binding, roots, signal, stateDirectory, homeDir, binary);
   const env = rcloneEnvironment();
   delete env.RCLONE_CONFIG;
   const remote = binding.remote.split(":")[0] + ":";

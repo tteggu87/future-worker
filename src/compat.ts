@@ -15,10 +15,6 @@ export const COMPAT_ENV = {
   HOME: {
     primary: "FUTURE_WORKER_HOME",
     legacy: "CODEXPRO_HOME"
-  },
-  VALIDATION_PRESETS_FILE: {
-    primary: "FUTURE_WORKER_VALIDATION_PRESETS_FILE",
-    legacy: "CODEXPRO_VALIDATION_PRESETS_FILE"
   }
 } as const;
 

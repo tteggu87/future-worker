@@ -2,10 +2,12 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { z } from "zod";
 import { COMPAT_ENV, resolveCompatEnv } from "./compat.js";
-import type { BashMode, WriteMode } from "./config.js";
+import type { BashMode, WorkspaceConfig, WriteMode } from "./config.js";
 import { writePrivateStateFile } from "./extensions/tasksStore.js";
-import type { VisualPreset } from "./visualQa/types.js";
+import { WorkspaceError } from "./guard.js";
+import { visualIdSchema, visualPresetRegistrySchema, type VisualPreset } from "./visualQa/types.js";
 
 export interface WorkspaceProfile {
   version?: number;
@@ -32,8 +34,6 @@ export function futureWorkerHome(): string {
   return customHome ? path.resolve(expandHome(customHome)) : path.join(os.homedir(), ".future-worker");
 }
 
-export const codexProHome = futureWorkerHome;
-
 export function profileDir(): string {
   return path.join(futureWorkerHome(), "profiles");
 }
@@ -55,23 +55,70 @@ export function profilePathForRoot(root: string): string {
   return path.join(profileDir(), `${profileIdForRoot(root)}.json`);
 }
 
-function readJsonFile(filePath: string): unknown {
+const MAX_PROFILE_FILE_BYTES = 64 * 1024;
+const visualProfileSchema = z.object({
+  root: z.string(),
+  visualAlias: visualIdSchema,
+  visualPresets: visualPresetRegistrySchema
+});
+
+function isInsideRoots(target: string, allowedRoots: readonly string[]): boolean {
+  return allowedRoots.some((root) => {
+    const relative = path.relative(root, target);
+    return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+  });
+}
+
+function readPrivateProfileFile(config: Pick<WorkspaceConfig, "allowedRoots">, filename: string): Buffer {
+  const invalidFile = () => new WorkspaceError("Visual QA profile must be a private, owned regular file outside all allowed workspace roots.");
+  if (!path.isAbsolute(filename)) throw invalidFile();
+  let fd: number | undefined;
   try {
-    return JSON.parse(fs.readFileSync(filePath, "utf8"));
-  } catch (error) {
-    if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") return {};
-    throw error;
+    const canonical = path.join(fs.realpathSync.native(path.dirname(filename)), path.basename(filename));
+    if (isInsideRoots(canonical, config.allowedRoots)) throw invalidFile();
+    const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
+    fd = fs.openSync(canonical, flags);
+    const stat = fs.fstatSync(fd);
+    const posix = typeof process.getuid === "function";
+    if (!stat.isFile() ||
+        (posix && (stat.uid !== process.getuid!() || (stat.mode & 0o077) !== 0)) ||
+        stat.nlink !== 1 || stat.size > MAX_PROFILE_FILE_BYTES) {
+      throw invalidFile();
+    }
+    const bytes = Buffer.alloc(MAX_PROFILE_FILE_BYTES + 1);
+    let total = 0;
+    while (total < bytes.length) {
+      const count = fs.readSync(fd, bytes, total, bytes.length - total, null);
+      if (count === 0) break;
+      total += count;
+    }
+    if (total > MAX_PROFILE_FILE_BYTES) throw invalidFile();
+    return bytes.subarray(0, total);
+  } catch {
+    throw invalidFile();
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
   }
 }
 
-export function readWorkspaceProfile(root: string): WorkspaceProfile {
-  const profilePath = profilePathForRoot(root);
-  if (!fs.existsSync(profilePath)) return {};
-  const profile = readJsonFile(profilePath);
-  if (!profile || typeof profile !== "object" || Array.isArray(profile)) return {};
-  const typed = profile as WorkspaceProfile;
-  if (typed.root && canonicalRootForIdentity(typed.root) !== canonicalRootForIdentity(root)) return {};
-  return { ...typed, profilePath };
+export function loadVisualProfile(config: Pick<WorkspaceConfig, "allowedRoots">, root: string) {
+  const filename = profilePathForRoot(root);
+  try {
+    const directory = path.dirname(filename);
+    const stat = fs.lstatSync(directory);
+    const canonical = fs.realpathSync.native(directory);
+    const posix = typeof process.getuid === "function";
+    if (!stat.isDirectory() || (posix && (stat.uid !== process.getuid!() || (stat.mode & 0o077))) ||
+        isInsideRoots(canonical, config.allowedRoots)) {
+      throw new Error("Profile directory is not private.");
+    }
+    const stored = JSON.parse(readPrivateProfileFile(config, filename).toString("utf8"));
+    const profile = visualProfileSchema.parse(stored);
+    if (profile.root !== root) throw new Error("Profile root mismatch.");
+    return profile;
+  } catch {
+    throw new WorkspaceError("Visual QA requires an owner-only profile with an approved alias and valid presets.");
+  }
 }
 
 export function saveWorkspaceProfile(root: string, profile: WorkspaceProfile): string {

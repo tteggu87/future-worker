@@ -12,6 +12,13 @@ This page preserves working context; it is not canonical runtime truth.
 
 ## Entries
 
+### 2026-12-29 - Post-review cleanup: retire dead validationPresets.ts, relocate loadVisualProfile to profileStore.ts, and clean leftovers
+
+- Updated: `src/profileStore.ts`, `src/validationPresets.ts` (removed), `src/visualQa/{runner,driveRclone}.ts`, `src/compat.ts`, `src/guardedRipgrep.ts`, `test/visual-qa-full.test.mjs`, [symbol graph](../../docs/repo-map/SYMBOL_GRAPH.md), and [impact summary](../../docs/IMPACT_SUMMARY.md).
+- Summary: Relocated `loadVisualProfile` and its private-file security checks to `src/profileStore.ts`, deleted unreachable `src/validationPresets.ts` and unused `COMPAT_ENV.VALIDATION_PRESETS_FILE` / `nonEmptyEnv` / `codexProHome` / `readWorkspaceProfile`, aligned two stale caller labels in `docs/repo-map/SYMBOL_GRAPH.md`, and added `loadVisualProfile` boundary regression coverage.
+- Evidence: Clean build (`rm -rf dist && TZ=UTC npm test`) passed **100/100** tests on macOS arm64 (Node.js v24.14.1); `repo_docs.py drift` returned 0 items and `repo_docs.py gate --gear full --finalize` / `--verify-finalized` passed with 0 errors and 0 warnings.
+- Next check: Confirm GitHub Actions macOS + Windows CI green on pushed commit (runtime restart skipped by request since external behavior is unchanged).
+
 ### 2026-12-29 - Milestone 4: Final plan closure, docs/wiki sync, and FutureWorker-Aside runtime rollout
 
 - Updated: [completed plan](../../docs/plans/hardening-cleanup-ux-plan.ko.md), [plans index](../../docs/plans/README.md), [roadmap](../../docs/ROADMAP.md), [current state](../../docs/CURRENT_STATE.md), [impact summary](../../docs/IMPACT_SUMMARY.md), and [memory index](index.md).

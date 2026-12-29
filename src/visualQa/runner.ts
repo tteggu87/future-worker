@@ -11,8 +11,7 @@ import type { GeminiJobResult } from "../extensions/geminiJobState.js";
 import { taskStateDirectory, writePrivateStateFile } from "../extensions/tasksStore.js";
 import { readFileImage } from "../fileImages.js";
 import { WorkspaceError, displayPath, isSubpath, PathGuard, type Workspace } from "../guard.js";
-import { codexProHome, profileIdForRoot, profilePathForRoot } from "../profileStore.js";
-import { loadVisualProfile } from "../validationPresets.js";
+import { futureWorkerHome, loadVisualProfile, profileIdForRoot, profilePathForRoot } from "../profileStore.js";
 import { captureBuiltinWeb } from "./builtinWebAdapter.js";
 import { captureCommand } from "./commandAdapter.js";
 import { diffVisualAsset } from "./diff.js";
@@ -167,7 +166,7 @@ export class VisualQa {
         !config.allowedRoots.some(other => other !== root && isSubpath(other, root)))) {
       throw new WorkspaceError("Visual QA needs explicitly enabled, writable workspace roots.");
     }
-    const configuredHome = codexProHome();
+    const configuredHome = futureWorkerHome();
     if (config.allowedRoots.some(root => containsPath(root, configuredHome) || containsPath(configuredHome, root))) {
       throw new WorkspaceError("Visual QA state must be outside registered workspaces.");
     }

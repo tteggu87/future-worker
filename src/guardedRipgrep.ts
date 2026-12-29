@@ -37,12 +37,6 @@ async function canonicalWorkspaceRoots(roots: readonly string[]): Promise<string
   return [...resolved];
 }
 
-function nonEmptyEnv(value: string | undefined): string | undefined {
-  if (value === undefined) return undefined;
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : undefined;
-}
-
 const MACOS_ADMIN_GID = 80;
 
 export interface PosixTrustContext {
