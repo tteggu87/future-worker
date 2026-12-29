@@ -1,5 +1,5 @@
 ---
-status: Active
+status: Completed
 source_of_truth: No
 last_updated: 2026-12-29
 superseded_by: N/A
@@ -22,7 +22,7 @@ superseded_by: N/A
 
 > **비범위 (Non-goal):** `docs/ROADMAP.md`의 `bashRuntimeStatus`와 Windows native-only Bash 판정 정렬, 세분화된 `intelligence/` 매니페스트 확장은 별도 설계 결정으로 본 계획 범위에서 제외한다.
 >
-> **Current Next Action:** Milestone 1 — ① 워킹 트리의 `.github/workflows/test.yml` + `docs/ci-auto-fix-workflow.ko.md` 분리 커밋, ② `test/codex-tasks-and-git-publish.test.mjs:492` 비동기 스크래치 정리 대기(`waitFor`) 보정 후 Step 1.3 커밋, ③ Phase 1 Step 1.4 (`test/builtin-web-adapter.test.mjs`) 작성·검증·푸시.
+> **완료 요약 (2026-12-29):** Milestone 1–4 전체 완료. Phase 1 테스트 안전망 완결(`7021cfd`·`0374897`·`2296321`), Phase 3 `src/compat.ts` 일원화 및 `geminiProfile`/데드 필드 제거(`2d6d968`·`f569dd5`), Phase 4 `bin/setup.mjs` 최소→최대 권한 UX 개편(`9b0aac5`), Phase 2 700줄 초과 모듈 7개 단방향 DAG 분할(`bb20c7a`·`658a0c9`·`fe04e0f`·`ce25b53`·`3134c44`·`2614d61`·`ccc1858`), `TZ=UTC npm test` 99/99 통과, Repo Docs 풀 게이트(0 errors, 0 warnings) 통과 및 `FutureWorker-Aside/runtime` 반영 완료.
 
 ---
 

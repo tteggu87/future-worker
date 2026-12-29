@@ -9,18 +9,17 @@ superseded_by: N/A
 
 ## Current Priorities
 
-> 상세 단계별 실행 계획은 [안정화·구조 정리·진입 UX 구현 계획](plans/hardening-cleanup-ux-plan.ko.md)을 참조하세요.
+> 완료된 안정화·구조 정리·진입 UX 작업(Phase 1–4)은 [안정화·구조 정리·진입 UX 구현 계획](plans/hardening-cleanup-ux-plan.ko.md) (`Completed`, 2026-12-29)을 참조하세요.
 
-1. **Failure-recovery unit tests for large extensions (Phase 1)**: Add deterministic unit tests (mocked subprocesses/network) covering timeouts, malformed outputs, and partial-failure recovery in `src/visualQa/drivePublisher.ts`, `src/visualQa/builtinWebAdapter.ts`, `src/extensions/geminiDebateRunner.ts`, `src/extensions/geminiCodexTasks.ts`, and `src/extensions/gitPublishEngine.ts`.
-2. **Decompose oversized modules (Phase 2)**: Break down remaining 700+ line modules (`src/tools/workspace.ts`, `src/extensions/skillsCatalog.ts`, `src/extensions/geminiJobQueue.ts`, `src/extensions/geminiJobs.ts`, `src/extensions/geminiDebateRunner.ts`, `src/extensions/checkpoint.ts`, and `src/bashJobs.ts` `submit()`) into focused submodules following the `bashPolicy -> bashEnv -> bashStreamBuffer/bashOps -> bashJobs` pattern.
-3. **Align `bashRuntimeStatus` with active execution profile**: Decide whether `bashRuntimeStatus` in `src/bashEnv.ts` should mirror expanded Windows native-only selection (`resolveExpandedWindowsBash`) or remain a general-resolver probe with explicit naming.
+1. **Align `bashRuntimeStatus` with active execution profile**: Decide whether `bashRuntimeStatus` in `src/bashEnv.ts` should mirror expanded Windows native-only selection (`resolveExpandedWindowsBash`) or remain a general-resolver probe with explicit naming.
+2. **Granular `intelligence/` manifests**: Expand `intelligence/manifests/actions.yaml`, `datasets.yaml`, and `registry/capabilities.yaml` when automated contract checks are introduced.
 
-## Next Structural Alignments
+## Completed Milestones (2026-12-29)
 
-- **Retire `geminiProfile` dead branches (Phase 3)**: Audit and remove always-true `config.geminiProfile`, unused `geminiMode`/`geminiFileTools`, and unconfigured `geminiSharedRoute` branches (37 sites) across `src/guard.ts`, `src/bashPolicy.ts`, `src/bashEnv.ts`, `src/bashOps.ts`, `src/gitOps.ts`, `src/tools/checkpoint.ts`, and `src/analysis/impact.ts`.
-- **Centralize `CODEXPRO_*` compatibility aliases (Phase 3)**: Consolidate legacy `CODEXPRO_*` environment/marker fallbacks (12 sites) into `src/compat.ts`.
-- **Setup permission ordering (`bin/setup.mjs`, Phase 4)**: Reorder interactive permission display to least-to-most privilege (`1/read -> 2/edit -> s/safe -> f/full`) with explicit confirmation on legacy `3` input to prevent muscle-memory mistakes.
-- **Granular `intelligence/` manifests**: Expand `intelligence/manifests/actions.yaml`, `datasets.yaml`, and `registry/capabilities.yaml` when automated contract checks are introduced.
+- **Failure-recovery unit tests for large extensions (Phase 1)**: Completed deterministic unit tests covering timeouts, malformed outputs, and partial-failure recovery across `drivePublisher.ts`, `builtinWebAdapter.ts`/`builtinWebServer.ts`, `geminiDebateRunner.ts`, `geminiCodexTasks.ts`, and `gitPublishEngine.ts`.
+- **Retire `geminiProfile` dead branches & centralize `CODEXPRO_*` aliases (Phase 3)**: Consolidated all 12 `CODEXPRO_*` compatibility sites into `src/compat.ts` and removed always-true `geminiProfile` branches and dead config/Bash fields (`geminiMode`, `geminiFileTools`, `effectiveGeminiFileTools`, `geminiSharedRoute`, `isMacSharedWorkspaceBash`, `geminiBashFullRoots`, `bashFullRoots`).
+- **Setup permission ordering (`bin/setup.mjs`, Phase 4)**: Reordered interactive permission display to least-to-most privilege (`1/read -> 2/edit -> s/safe -> f/full`), mapped legacy `4` to Safe Bash, and added uppercase `FULL` confirmation on legacy `3`.
+- **Decompose oversized modules (Phase 2)**: Split `workspace.ts` (`workspaceOpen.ts`, `workspaceSearch.ts`), `skillsCatalog.ts` (`skillsFrontmatter.ts`, `skillsMatcher.ts`), `geminiDebateRunner.ts` (`geminiDebatePrompt.ts`), `geminiJobQueue.ts` (`geminiJobRecovery.ts`), `geminiJobs.ts` (`geminiVmProtocol.ts`), and `checkpoint.ts` (`checkpointMetadata.ts`) into strict one-way DAGs, and decomposed `BashJobManager.submit()` in `src/bashJobs.ts`.
 
 ## Deferred Legacy Work
 
@@ -29,6 +28,5 @@ superseded_by: N/A
 
 ## Risks And Guardrails
 
-- **Security invariant drift**: Leaving always-true `geminiProfile` branches scattered across guard and execution modules obscures which security checks are unconditional; remove them carefully with full regression coverage (`npm test`).
-- **Extension regression risk**: Large stateful modules (`geminiJobQueue.ts`, `drivePublisher.ts`, `skillsCatalog.ts`) are harder to change safely without isolated unit tests; prioritize adding tests before structural splits.
+- **One-way DAG discipline**: Keep extracted helper modules strictly acyclic (`workspaceOpen`/`workspaceSearch` -> `workspace`, `skillsFrontmatter`/`skillsMatcher` -> `skillsCatalog`, `geminiDebatePrompt` -> `geminiDebateRunner`, `geminiJobRecovery` -> `geminiJobQueue`, `geminiVmProtocol` -> `geminiJobs`, `checkpointMetadata` -> `checkpoint`) and preserve facade re-exports.
 - **Runtime snapshot staleness**: Remember to run `npm run build` and sync/restart any external local runtime copies after modifying `src/`.

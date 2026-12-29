@@ -16,9 +16,10 @@ one current next action; completed, superseded, or deferred plans do not.
 
 ## Active Plans
 
-- [Future Worker 안정화·구조 정리·진입 UX 상세 구현 계획 (항목 2·3·4)](hardening-cleanup-ux-plan.ko.md) — **Next Action:** Milestone 1 (CI 타임아웃 분리 커밋 → Step 1.3 `test/codex-tasks-and-git-publish.test.mjs:492` 보정·커밋 → Step 1.4 `test/builtin-web-adapter.test.mjs` 작성·푸시). 최적 실행 순서: Milestone 1(Phase 1 완결) → Milestone 2(Phase 3 레거시 정리 + Phase 4 `bin/setup.mjs` UX) → Milestone 3(Phase 2 7개 대형 모듈 DAG 분할) → Milestone 4(문서 마감 + 운영 `FutureWorker-Aside` 1회 반영).
+- None currently active. See [Roadmap](../ROADMAP.md) for remaining future priorities.
 
 ## Completed Or Superseded Plans
 
+- [Future Worker 안정화·구조 정리·진입 UX 상세 구현 계획 (항목 2·3·4)](hardening-cleanup-ux-plan.ko.md) — `Completed` (2026-12-29): Milestone 1–4 완료 — Phase 1 대형 확장 실패·복구 테스트 완결(`builtinWebServer` 분리 포함), Phase 3 `src/compat.ts` 일원화 및 `geminiProfile`/데드 필드 제거, Phase 4 `bin/setup.mjs` 최소→최대 권한 UX 개편, Phase 2 700줄 초과 모듈 7개 단방향 DAG 분할, `TZ=UTC npm test` 99/99 통과 및 Repo Docs 풀 게이트(0 errors, 0 warnings) 통과([Impact Summary](../IMPACT_SUMMARY.md)).
 - [Future Worker 최종 아키텍처 리팩터링 상세 구현 계획](sleek-mcp-architecture.ko.md) — `Completed` (2026-12-28): 단일 읽기 전용 `status` 허브, 분류기 일원화 및 다양성 상한, 명시적 구조화 검색 상태 및 단일 뷰 렌더링 구현 및 호스트 `npm test` 전체 통과 확인([Impact Summary](../IMPACT_SUMMARY.md)).
 - [Full Bash Codex Plan](full-bash-codex.ko.md) — historical planning reference.

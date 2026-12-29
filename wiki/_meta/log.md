@@ -12,6 +12,13 @@ This page preserves working context; it is not canonical runtime truth.
 
 ## Entries
 
+### 2026-12-29 - Milestone 4: Final plan closure, docs/wiki sync, and FutureWorker-Aside runtime rollout
+
+- Updated: [completed plan](../../docs/plans/hardening-cleanup-ux-plan.ko.md), [plans index](../../docs/plans/README.md), [roadmap](../../docs/ROADMAP.md), [current state](../../docs/CURRENT_STATE.md), [impact summary](../../docs/IMPACT_SUMMARY.md), and [memory index](index.md).
+- Summary: Marked `docs/plans/hardening-cleanup-ux-plan.ko.md` `status: Completed`, moved it to the Completed section of `docs/plans/README.md`, reconciled `docs/ROADMAP.md`, `docs/CURRENT_STATE.md`, and `wiki/_meta/index.md` for all completed Phase 1–4 milestones, and verified final `TZ=UTC npm test` and Repo Docs full gate prior to syncing `FutureWorker-Aside/runtime`.
+- Evidence: `TZ=UTC npm test` passed **99/99** on macOS arm64 (Node.js v24.14.1); `repo_docs.py drift` returned 0 items and `repo_docs.py gate --gear full --finalize` / `--verify-finalized` passed with 0 errors and 0 warnings.
+- Next check: Monitor remaining roadmap priorities (`bashRuntimeStatus` alignment and granular `intelligence/` manifests) in [roadmap](../../docs/ROADMAP.md).
+
 ### 2026-12-29 - Milestone 3 Batch B: Phase 2 one-way DAG split for debate runner, job queue, VM runner, and checkpoint
 
 - Updated: `src/extensions/{geminiDebateRunner,geminiDebatePrompt,geminiJobQueue,geminiJobRecovery,geminiJobs,geminiVmProtocol,checkpoint,checkpointMetadata}.ts`, [layers](../../docs/LAYERS.md), [module map](../../docs/repo-map/MODULES.md), [symbol graph](../../docs/repo-map/SYMBOL_GRAPH.md), and [impact summary](../../docs/IMPACT_SUMMARY.md).

@@ -20,11 +20,11 @@ superseded_by: N/A
 - `gateway/`: OAuth 2.0 / PKCE authorization and SQLite token/client state (`gateway/gemini.mjs`, `gateway/state.mjs`, `gateway/windows-state.mjs`).
 - `src/`: TypeScript core compiled to `dist/` via `npm run build` (`tsc -p tsconfig.json`):
   - Core guard, compat, search, and Bash modules: `compat.ts`, `guard.ts`, `redact.ts`, `runtimePolicy.ts`, `guardedRipgrep.ts`, `searchOps.ts`, `bashPolicy.ts`, `bashEnv.ts`, `bashStreamBuffer.ts`, `bashOps.ts`, `bashJobs.ts` (strict DAG `bashPolicy` <- `bashEnv` <- `bashStreamBuffer`/`bashOps` <- `bashJobs`, with `bashOps.ts` re-exporting public policy/env helpers).
-  - `src/tools/`: MCP tool handlers (`workspace`, `files`, `batchRead`, `readViews`, `bash`, `git`, `gitImpact`, `status`, `checkpoint`, `visualQa`, `geminiJobs`, `codexTasks`, `debate`).
-  - `src/extensions/`: stateful extensions including published skills catalog (`skillsCatalog.ts`), protected mutation checkpoints (`checkpoint.ts`), async job queue (`geminiJobQueue.ts`, `geminiJobs.ts`), and git publication (`gitPublication.ts`).
+  - `src/tools/`: MCP tool handlers (`workspace`/`workspaceOpen`/`workspaceSearch`, `files`, `batchRead`, `readViews`, `bash`, `git`, `gitImpact`, `status`, `checkpoint`, `visualQa`, `geminiJobs`, `codexTasks`, `debate`).
+  - `src/extensions/`: stateful extensions decomposed into one-way DAGs, including published skills catalog (`skillsCatalog.ts`/`skillsFrontmatter.ts`/`skillsMatcher.ts`), protected mutation checkpoints (`checkpoint.ts`/`checkpointMetadata.ts`), async job queue (`geminiJobQueue.ts`/`geminiJobRecovery.ts`), VM runner (`geminiJobs.ts`/`geminiVmProtocol.ts`), Codex debate runner (`geminiDebateRunner.ts`/`geminiDebatePrompt.ts`), and git publication (`gitPublication.ts`).
   - `src/analysis/`: repository structure, manifest classification (`classify.ts`), importance ranking (`rank.ts`), symbol extraction, dependency graph, and impact analysis.
-  - `src/visualQa/`: screenshot capture adapters, WebP overview/diff generation, and Google Drive publisher.
-- `test/` and `gateway/*.test.mjs`: Node built-in test runner (`npm test` -> `npm run build && node --test`), including `test/guarded-ripgrep.test.mjs` and `test/bash-jobs.test.mjs`.
+  - `src/visualQa/`: screenshot capture adapters (`builtinWebAdapter.ts`/`builtinWebServer.ts`), WebP overview/diff generation, and Google Drive publisher (`drivePublisher.ts`).
+- `test/` and `gateway/*.test.mjs`: Node built-in test runner (`npm test` -> `npm run build && node --test`, 99 tests), including `test/guarded-ripgrep.test.mjs`, `test/bash-jobs.test.mjs`, `test/builtin-web-adapter.test.mjs`, `test/codex-tasks-and-git-publish.test.mjs`, `test/debate-runner.test.mjs`, `test/drive-publisher.test.mjs`, and `test/setup.test.mjs`.
 
 ## Current Truth
 

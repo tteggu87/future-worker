@@ -9,19 +9,18 @@ superseded_by: N/A
 
 ## Changed
 
-- **Milestone 3 — Phase 2 Batch B (Extensions one-way DAG decomposition, zero behavior change)**:
-  - **B1 (`ce25b53`)**: Split `src/extensions/geminiDebateRunner.ts` (739 -> 388 lines) into `src/extensions/geminiDebatePrompt.ts` (372 lines), preserving 100% public exports.
-  - **B2 (`3134c44`)**: Split `src/extensions/geminiJobQueue.ts` (805 -> 656 lines) into `src/extensions/geminiJobRecovery.ts` (215 lines), preserving 100% public exports.
-  - **B3 (`2614d61`)**: Split `src/extensions/geminiJobs.ts` (760 -> 506 lines) into `src/extensions/geminiVmProtocol.ts` (279 lines), preserving 100% public exports.
-  - **B4 (`ccc1858`)**: Split `src/extensions/checkpoint.ts` (708 -> 548 lines) into `src/extensions/checkpointMetadata.ts` (179 lines), preserving 100% public exports.
+- **Milestone 4 — Plan Closure & Final Docs/Wiki Sync (All Milestones 1–4 Complete)**:
+  - Transitioned [hardening-cleanup-ux-plan.ko.md](plans/hardening-cleanup-ux-plan.ko.md) to `status: Completed` and moved it to Completed Or Superseded Plans in [plans/README.md](plans/README.md).
+  - Updated [ROADMAP.md](ROADMAP.md), [CURRENT_STATE.md](CURRENT_STATE.md), [wiki/_meta/index.md](../wiki/_meta/index.md), and [wiki/_meta/log.md](../wiki/_meta/log.md) to reflect completed Phases 1–4:
+    - **Milestone 1 (Phase 1)**: CI timeout guard (`7021cfd`), `test/codex-tasks-and-git-publish.test.mjs` (`0374897`), `src/visualQa/builtinWebServer.ts` + `test/builtin-web-adapter.test.mjs` (`2296321`).
+    - **Milestone 2 (Phases 3 & 4)**: `src/compat.ts` (`2d6d968`), `geminiProfile`/dead-field removal (`f569dd5`), `bin/setup.mjs` least-to-most privilege UX (`9b0aac5`), Windows EBUSY cleanup fix (`5906857`).
+    - **Milestone 3 (Phase 2)**: 7 oversized modules decomposed into strict one-way DAGs (`bb20c7a`, `658a0c9`, `fe04e0f`, `ce25b53`, `3134c44`, `2614d61`, `ccc1858`).
 
-Changed paths (since Milestone 3 Batch A push `97509ca`):
+Changed paths (Milestone 4 final closure):
 
-- `src/extensions/geminiDebateRunner.ts`, `src/extensions/geminiDebatePrompt.ts`
-- `src/extensions/geminiJobQueue.ts`, `src/extensions/geminiJobRecovery.ts`
-- `src/extensions/geminiJobs.ts`, `src/extensions/geminiVmProtocol.ts`
-- `src/extensions/checkpoint.ts`, `src/extensions/checkpointMetadata.ts`
-- `docs/LAYERS.md`, `docs/repo-map/MODULES.md`, `docs/repo-map/SYMBOL_GRAPH.md`, `docs/IMPACT_SUMMARY.md`, `wiki/_meta/log.md`
+- `docs/plans/hardening-cleanup-ux-plan.ko.md`, `docs/plans/README.md`
+- `docs/ROADMAP.md`, `docs/CURRENT_STATE.md`, `docs/IMPACT_SUMMARY.md`
+- `wiki/_meta/index.md`, `wiki/_meta/log.md`
 
 ## Checked Not Changed
 
@@ -43,6 +42,6 @@ Changed paths (since Milestone 3 Batch A push `97509ca`):
 
 ## Validator Summary
 
-- Full `npm test` (`npm run build && node --test`) passed **99/99** tests on macOS arm64 (Node.js v24.14.1).
+- Full `TZ=UTC npm test` (`npm run build && node --test`) passed **99/99** tests on macOS arm64 (Node.js v24.14.1).
 - `rg 'geminiProfile|geminiMode|geminiFileTools|geminiSharedRoute|effectiveGeminiFileTools|isMacSharedWorkspaceBash' src test` returned **0** matches.
-- Repo Docs CLI checks (`repo_docs.py impact`, `repo_docs.py drift`, `repo_docs.py gate --gear full --finalize`, `repo_docs.py gate --verify-finalized`) passed with 0 errors and 0 warnings; receipt recorded in `state/repo_docs_finalize.json`.
+- Repo Docs CLI checks (`repo_docs.py drift`, `repo_docs.py gate --gear full --finalize`, `repo_docs.py gate --verify-finalized`) passed with 0 errors and 0 warnings; receipt recorded in `state/repo_docs_finalize.json`.
