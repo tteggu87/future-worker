@@ -12,6 +12,13 @@ This page preserves working context; it is not canonical runtime truth.
 
 ## Entries
 
+### 2026-12-29 - Phase 1 Step 1.2: deterministic failure-recovery and TOCTOU tests for geminiDebateRunner
+
+- Updated: `test/debate-runner.test.mjs`, [stabilization & cleanup plan](../../docs/plans/hardening-cleanup-ux-plan.ko.md), [plans index](../../docs/plans/README.md), and [impact summary](../../docs/IMPACT_SUMMARY.md).
+- Summary: Added deterministic `0700` `fake-codex.sh` subprocess and cross-platform boundary tests (`canonicalDebateOperatorPath`, `debateCodexArgs`) covering JSONL/`--output-last-message` parsing, `input_coverage` ambient exclusion & line ranges, `[snapshot]`/`[job]`/`[codex-home]`/`[codex]` + secret masking, timeout & `AbortSignal` grandchild process-tree cleanup, unexpected action / blank response / non-zero exit / stdout overflow failures, and TOCTOU stamp & `codexHome` tamper detection.
+- Evidence: `node --test test/debate-runner.test.mjs` passed **5/5**, full `npm test` passed **78/78** (macOS arm64, Node.js v24.14.1), and `repo_docs.py gate --gear full --finalize` passed with 0 errors and 0 warnings.
+- Next check: Execute Phase 1 Step 1.3 (`test/codex-tasks-and-git-publish.test.mjs`).
+
 ### 2026-12-29 - Phase 1 Step 1.1: deterministic failure-recovery tests for VisualPublisher
 
 - Updated: `test/drive-publisher.test.mjs`, [stabilization & cleanup plan](../../docs/plans/hardening-cleanup-ux-plan.ko.md), [plans index](../../docs/plans/README.md), and [impact summary](../../docs/IMPACT_SUMMARY.md).

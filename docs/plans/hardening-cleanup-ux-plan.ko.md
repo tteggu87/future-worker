@@ -19,7 +19,7 @@ superseded_by: N/A
 
 > **비범위 (Non-goal):** `docs/ROADMAP.md`의 `bashRuntimeStatus`와 Windows native-only Bash 판정 정렬 항목은 별도 설계 결정으로 본 계획 범위에서 제외한다.
 >
-> **Current Next Action:** Phase 1 Step 1.2 — `test/debate-runner.test.mjs` 작성 (`fake-codex.sh` 모의 실행기로 JSONL 파싱·경로 마스킹·타임아웃 트리 정리·TOCTOU `stamp` 변조 감지 검증).
+> **Current Next Action:** Phase 1 Step 1.3 — `test/codex-tasks-and-git-publish.test.mjs` 작성 (Unix 소켓 모의 워커 + 로컬 bare Git + `GeminiJobQueue` 복구·재시도 경로 검증).
 
 ---
 
@@ -45,7 +45,7 @@ GitHub Actions `Test` 워크플로우(커밋 `90401a0`, Run #52430408068)에서 
   3. **부분 실패 복구 (`recoverWorkspace`)**: `staging` / `committing` 저널이 남은 상태에서 `recoverWorkspace()` 실행 시 원격 스테이징 정리 또는 커밋 재개가 멱등하게 완료되는지 검증.
   4. **충돌 및 손상 방어**: `latest` SHA-256 불일치 시 `conflict()` 거부, 예상 외 `diffFileName`·손상된 `index.json`/`result.json` 거부 검증.
 
-### Step 1.2 · `test/debate-runner.test.mjs` (`src/extensions/geminiDebateRunner.ts`, 739줄)
+### Step 1.2 (완료) · `test/debate-runner.test.mjs` (`src/extensions/geminiDebateRunner.ts`, 739줄)
 - **테스트 전략**: 임시 `0700` 프라이빗 디렉터리에 가짜 실행 스크립트(`fake-codex.sh`)와 최소 `codexHome`·`modelCatalogFile`을 구성해 `createDebateRunner`의 실제 서브프로세스·보안 검증 경로를 테스트한다(POSIX 중심, Windows는 경로/인자 단위 테스트로 분리).
 - **필수 시나리오**:
   1. **정상 JSONL 파싱 및 경로 마스킹**: 정상 이벤트 스트림 처리, `input_coverage` 계산, 응답/stderr에서 `workspaceDir`·`codexHome`·`binary`가 `[snapshot]`/`[codex-home]`/`[codex]`로 치환되는지 검증.
