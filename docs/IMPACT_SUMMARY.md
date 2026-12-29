@@ -9,32 +9,36 @@ superseded_by: N/A
 
 ## Changed
 
-- **Async Bash review hardening (`src/bashStreamBuffer.ts`, `src/bashJobs.ts`, `src/tools/bash.ts`, `src/tools/status.ts`, `src/tools/geminiJobs.ts`)**:
-  - Extracted `HeadTailStreamBuffer` and `trimTrailingIncompleteUtf8` into standalone `src/bashStreamBuffer.ts`, extending UTF-8 seam snapping to Windows UTF-8 streams (skipping only UTF-16 BOM/NUL streams) and defending long unbroken lines against secrets split across the Head/Tail omission seam.
-  - Switched `BashJobManager` elapsed and `last_output_ms_ago` timing to monotonic `performance.now()`, added `MAX_WAITERS_PER_JOB` (4) and `MAX_WAIT_GROUPS` (8) caps to `wait()`, and enforced `assertBashSession` on submission/spawn.
-  - Unified `wait_ms` guidance across `bashJobResult` (dynamic `waitLimit`) and `status` (`Try 45000 ms` when `bashJobs` is active).
-- **Regression tests and Repo Docs alignment**:
-  - Added unit and end-to-end tests in `test/bash-jobs.test.mjs` covering POSIX/Windows Korean UTF-8 seams, split-secret seam redaction, HTTP disconnect job survival, autonomous idle `policyTimer` revocation, `MAX_WAITERS_PER_JOB` immediate return, and `backend.close()` orphan cleanup.
-  - Updated `docs/CURRENT_STATE.md`, `docs/LAYERS.md`, `docs/repo-map/MODULES.md`, `docs/repo-map/SYMBOL_GRAPH.md`, `docs/IMPACT_SUMMARY.md`, and `wiki/_meta/log.md`.
+- **Phase 0 cross-platform CI stabilization (`macOS UTC` & `Windows`) + stabilization plan update (`docs/plans/hardening-cleanup-ux-plan.ko.md`)**:
+  - **UTC `Z` Git log fix**: Moved `GIT_LOG_DATE` (accepting trailing `Z` as well as `[+-]HH:MM`) plus `isLowPriorityDiffPath` and `appendDeferredDiffNote` into `src/gitReview.ts`, updating `src/extensions/geminiWorkspace.ts` so UTC CI runners no longer fail `git log` / `open_workspace` history checks.
+  - **Windows `apply_patch` & checkpoint restore fix**: Omitted `metadata: "current"` on `win32` in `src/extensions/geminiPatch.ts` and `src/extensions/checkpoint.ts` (reporting `bytes_and_mode` in Windows restore previews) so existing-file edits and restores no longer hit Linux-only `/bin/cp` metadata copy errors.
+  - **Windows Git parity**: Added `readGitLogStructured` (`LC_ALL=C`, 20s timeout, POSIX-matching `{ available, commits, reason? }` schema) and `--relative` + `PathGuard`-filtered low-priority lockfile deferral in `src/gitOps.ts`, wired into `src/tools/git.ts` and `src/tools/workspace.ts`.
+  - **Tests & Docs**: Fixed Windows `LocalAppData` state directory in `test/bash-policy.test.mjs`, added UTC `Z` + empty/non-git + shared `gitOps` regression tests in `test/dev-tools.test.mjs`, updated the 4-phase plan with completed Phase 0 and review guardrails, and synced the repository docs and wiki indexes.
 
-Changed paths (working tree over base commit `f7d4830691d5c1ca0c24d5a7be27693ea3033a1a`):
+Changed paths (working tree over base commit `90401a0bd6ee6984588c220cf9d894c22482115b`):
 
 - `docs/CURRENT_STATE.md`
 - `docs/IMPACT_SUMMARY.md`
-- `docs/LAYERS.md`
+- `docs/ROADMAP.md`
+- `docs/plans/README.md`
+- `docs/plans/hardening-cleanup-ux-plan.ko.md`
 - `docs/repo-map/MODULES.md`
 - `docs/repo-map/SYMBOL_GRAPH.md`
-- `src/bashJobs.ts`
-- `src/bashStreamBuffer.ts`
-- `src/tools/bash.ts`
-- `src/tools/geminiJobs.ts`
-- `src/tools/status.ts`
-- `test/bash-jobs.test.mjs`
+- `src/extensions/checkpoint.ts`
+- `src/extensions/geminiPatch.ts`
+- `src/extensions/geminiWorkspace.ts`
+- `src/gitOps.ts`
+- `src/gitReview.ts`
+- `src/tools/git.ts`
+- `src/tools/workspace.ts`
+- `test/bash-policy.test.mjs`
+- `test/dev-tools.test.mjs`
+- `wiki/_meta/index.md`
 - `wiki/_meta/log.md`
 
 ## Checked Not Changed
 
-- `package.json`, `package-lock.json`, `bin/*`, `gateway/*`, `SECURITY.md`, and `src/guard.ts`: no dependency, OAuth, or PathGuard changes.
+- `bin/*`, `gateway/*`, `package.json`, `package-lock.json`, and `SECURITY.md`: no CLI/OAuth/dependency changes in Phase 0.
 
 ## Remaining Legacy
 
@@ -47,9 +51,10 @@ Changed paths (working tree over base commit `f7d4830691d5c1ca0c24d5a7be27693ea3
 
 ## New Terms Or Contracts
 
-- `src/bashStreamBuffer.ts:HeadTailStreamBuffer`: reusable Head+Tail ring buffer with POSIX/Windows UTF-8 seam snapping and split-secret redaction.
+- `src/gitOps.ts:readGitLogStructured` (`StructuredGitLog`) aligns Windows Git log payloads with the POSIX `{ available, commits, reason? }` contract.
 
 ## Validator Summary
 
-- Host verification (2026-12-29, macOS arm64, Node.js v24.14.1): `npm test` (`npm run build && node --test`) passed **68/68** tests (0 failed), including new seam-buffer, HTTP disconnect, idle `policyTimer`, waiter cap, and `backend.close()` cleanup tests.
+- `npm test` (`npm run build && node --test`) passed **69/69** tests on macOS arm64 (Node.js v24.14.1), including new UTC `Z` Git log, empty/non-git repo, and shared `gitOps` diff-deferral regression tests.
+- Independent `codex_debate` review feedback (`--relative` + `PathGuard` filtering in `readGitReviewDiff`, `LC_ALL=C` + 20s timeout in `readGitLogStructured`) incorporated and verified.
 - Repo Docs CLI checks (`repo_docs.py impact`, `repo_docs.py drift`, `repo_docs.py gate --gear full --finalize`, `repo_docs.py gate --verify-finalized`) passed with 0 errors and 0 warnings; receipt recorded in `state/repo_docs_finalize.json`.

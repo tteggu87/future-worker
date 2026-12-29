@@ -6,8 +6,8 @@ import path from "node:path";
 import type { WorkspaceConfig } from "../config.js";
 import { WorkspaceError, displayPath, isSubpath, type PathGuard, type Workspace } from "../guard.js";
 import {
-  captureGitOutput, collectReviewUntracked, formatGitReviewStatus, formatReviewDiff,
-  gitReviewDiffBudget, maxUntrackedCaptureBytes, type UntrackedMode
+  GIT_LOG_DATE, appendDeferredDiffNote, captureGitOutput, collectReviewUntracked, formatGitReviewStatus,
+  formatReviewDiff, gitReviewDiffBudget, isLowPriorityDiffPath, maxUntrackedCaptureBytes, type UntrackedMode
 } from "../gitReview.js";
 import { redactSensitiveText } from "../redact.js";
 import { redactPathsInText, pathRedactions } from "../pathLabels.js";
@@ -25,7 +25,6 @@ const maxConcurrentGitReviews = 2;
 const maxGitLogCaptureBytes = 64 * 1024;
 const maxGitLogSubjectLength = 512;
 const maxDebateHistoryObjects = 128;
-const logDate = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$/;
 let activeGitReviews = 0;
 const gitObjectId = /^[0-9a-f]{40}$/;
 const emptyGitObjectId = "0".repeat(40);
@@ -253,12 +252,6 @@ function diffStats(output: Buffer, allowedPaths: Set<string>): { additions: numb
   return { additions, deletions };
 }
 
-const LOW_PRIORITY_DIFF_PATH = /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|Cargo\.lock|poetry\.lock|uv\.lock|composer\.lock|Gemfile\.lock|Podfile\.lock|go\.sum)$|\.(?:min\.(?:js|css)|map)$/i;
-
-function isLowPriorityDiffPath(file: string): boolean {
-  return LOW_PRIORITY_DIFF_PATH.test(file);
-}
-
 export async function geminiGitChanges(
   config: WorkspaceConfig, guard: PathGuard, workspace: Workspace, options: GeminiGitOptions = {}
 ) {
@@ -381,7 +374,7 @@ async function readGitLog(config: WorkspaceConfig, { head, run }: IsolatedGit, l
     const result: GeminiCommit[] = [];
     for (let index = 0; index < records.length; index += 3) {
       const [hash, date, rawSubject] = records.slice(index, index + 3);
-      if (!gitObjectId.test(hash) || !logDate.test(date)) throw new WorkspaceError("Git returned an invalid commit.");
+      if (!gitObjectId.test(hash) || !GIT_LOG_DATE.test(date)) throw new WorkspaceError("Git returned an invalid commit.");
       const text = redactSensitiveText(rawSubject.replace(/[\x00-\x1f\x7f-\x9f]/g, " "));
       const subject = [...redactPathsInText(text, paths)].slice(0, maxGitLogSubjectLength).join("");
       result.push({ hash, date, subject });
@@ -600,14 +593,7 @@ async function reviewWorkspace(
       } else {
         diff = redactSensitiveText((await run(diffArgs)).toString("utf8").trimEnd());
       }
-      if (deferredPaths.length > 0) {
-        const sanitized = deferredPaths
-          .slice(0, 8)
-          .map((file) => redactSensitiveText(file.replace(/[\x00-\x1f\x7f-\x9f]/g, " ")));
-        const listed = sanitized.join(", ") + (deferredPaths.length > 8 ? `, +${deferredPaths.length - 8} more` : "");
-        const note = `[Deferred low-priority diff previews (${deferredPaths.length}): ${listed}. Pass path="<file>" to inspect.]`;
-        diff = diff ? `${diff}\n\n${note}` : note;
-      }
+      diff = appendDeferredDiffNote(diff, deferredPaths);
     }
   }
   if (wantsStatus && options.untrackedMode !== undefined) {

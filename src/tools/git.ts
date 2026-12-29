@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { geminiGitChanges, geminiGitLog } from "../extensions/geminiWorkspace.js";
-import { gitLog, readGitReviewDiff, readGitReviewStats, readGitReviewStatus } from "../gitOps.js";
+import { readGitLogStructured, readGitReviewDiff, readGitReviewStats, readGitReviewStatus } from "../gitOps.js";
 import { WorkspaceError } from "../guard.js";
 import { redactSensitiveText } from "../redact.js";
 import { READ_ONLY_ANNOTATIONS, textResult, type RegisterTool, type WorkspaceIdSchema, type WorkspaceToolContext } from "./contracts.js";
@@ -63,9 +63,12 @@ export function registerGitTools(
           includeDiff && preview.diff, preview.truncated && "Diff preview truncated."].filter(Boolean).join("\n"));
       }
       if (log) {
-        const history = gitLog(config, workspace, limit);
-        structured.log = { available: !history.startsWith("fatal:") && !history.startsWith("git unavailable"), text: history };
-        sections.push("Git log\n" + history);
+        const history = readGitLogStructured(config, workspace, limit);
+        structured.log = history;
+        const text = history.available
+          ? history.commits.map(commit => `${commit.hash} ${commit.date} ${commit.subject}`).join("\n") || "No commits."
+          : `Git history is unavailable for this workspace (${history.reason}).`;
+        sections.push("Git log\n" + text);
       }
       if (impact) {
         if (analyzeImpact) {

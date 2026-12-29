@@ -12,6 +12,20 @@ This page preserves working context; it is not canonical runtime truth.
 
 ## Entries
 
+### 2026-12-29 - Phase 0 cross-platform CI stabilization (macOS UTC Git log + Windows apply_patch/checkpoint/git parity) & plan refinement
+
+- Updated: `src/gitReview.ts`, `src/gitOps.ts`, `src/extensions/{geminiWorkspace,geminiPatch,checkpoint}.ts`, `src/tools/{git,workspace}.ts`, `test/{bash-policy,dev-tools}.test.mjs`, [current state](../../docs/CURRENT_STATE.md), [module map](../../docs/repo-map/MODULES.md), [symbol graph](../../docs/repo-map/SYMBOL_GRAPH.md), [stabilization & cleanup plan](../../docs/plans/hardening-cleanup-ux-plan.ko.md), [plans index](../../docs/plans/README.md), [impact summary](../../docs/IMPACT_SUMMARY.md), and [memory index](index.md).
+- Summary: Resolved all 8 CI failures identified in GitHub Actions Run #52430408068 (macOS UTC `Z` `git log` rejection, Windows `apply_patch`/checkpoint Linux-only `/bin/cp` metadata error, Windows `git diff` lockfile deferral & `open_workspace`/`git` log schema parity, and Windows `--bash-policy` CLI `LocalAppData` stateDir), incorporated `codex_debate` hardening (`--relative` + `PathGuard` filtering, `LC_ALL=C` + 20s timeout), and refined the 4-phase plan with completed Phase 0 and review guardrails.
+- Evidence: Host `npm test` passed **69/69** tests (macOS arm64, Node.js v24.14.1) and `repo_docs.py gate --gear full --finalize` passed with 0 errors and 0 warnings.
+- Next check: Verify GitHub Actions macOS + Windows CI green, deploy runtime snapshot to `FutureWorker-Aside`, then begin Phase 1 Step 1.1 (`test/drive-publisher.test.mjs`).
+
+### 2026-12-29 - Authored stabilization, module cleanup, and setup UX implementation plan
+
+- Updated: [stabilization & cleanup plan](../../docs/plans/hardening-cleanup-ux-plan.ko.md), [plans index](../../docs/plans/README.md), [roadmap](../../docs/ROADMAP.md), [impact summary](../../docs/IMPACT_SUMMARY.md), and [memory index](index.md).
+- Summary: Created a 4-phase plan covering (1) failure-recovery unit tests for `drivePublisher`, `geminiDebateRunner`, `geminiCodexTasks`, `gitPublishEngine`, and `builtinWebAdapter`, (2) one-way DAG decomposition of 7 remaining 700+ line modules, (3) `src/compat.ts` consolidation for 12 `CODEXPRO_*` sites and removal of 37 `geminiProfile`/`geminiMode`/`geminiFileTools`/`geminiSharedRoute` branches, and (4) least-to-most-privilege `bin/setup.mjs` permission UX with safe legacy `3` confirmation.
+- Evidence: Verified exact line counts and symbol/grep inventories against `HEAD` (`90401a0`); `repo_docs.py gate --gear full --finalize` passed with 0 errors and 0 warnings.
+- Next check: Execute Phase 1 Step 1.1 (`test/drive-publisher.test.mjs`).
+
 ### 2026-12-29 - Async Bash review hardening (bashStreamBuffer extraction, Windows UTF-8/secret seam defense, monotonic timing, waiter cap, and edge tests)
 
 - Updated: [current state](../../docs/CURRENT_STATE.md), [layers](../../docs/LAYERS.md), [module map](../../docs/repo-map/MODULES.md), [symbol graph](../../docs/repo-map/SYMBOL_GRAPH.md), [impact summary](../../docs/IMPACT_SUMMARY.md), `src/bashStreamBuffer.ts`, `src/bashJobs.ts`, `src/tools/{bash,geminiJobs,status}.ts`, and `test/bash-jobs.test.mjs`.

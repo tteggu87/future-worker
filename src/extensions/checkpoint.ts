@@ -621,13 +621,14 @@ export class CheckpointStore implements FileMutationJournal {
                   process.platform !== "win32" && (saved.image.stat.uid !== process.getuid?.() || saved.state.mode !== 0o600)))) {
               throw new WorkspaceError("Checkpoint backup is unavailable or its digest does not match.");
             }
-            status = native ? "historical" : current.image ? "current" : "bytes_and_mode";
+            const preserveCurrent = Boolean(current.image && process.platform !== "win32");
+            status = native ? "historical" : preserveCurrent ? "current" : "bytes_and_mode";
             if (native && file.provenanceCopy) status = "historical_except_provenance";
             const expected = native ? backupMetadata : currentMetadata;
             change.after = {
               data: saved.image.data,
               mode: file.before.mode,
-              metadata: native ? backup : current.image ? "current" : undefined,
+              metadata: native ? backup : preserveCurrent ? "current" : undefined,
               verifyMetadata: expected && verifyMetadata(expected, "Could not preserve the requested checkpoint metadata.",
                 native ? file.provenanceCopy?.restorableSha256 : undefined)
             };

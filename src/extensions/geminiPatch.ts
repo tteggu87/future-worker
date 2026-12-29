@@ -188,7 +188,11 @@ async function finishPatch(
       (publish) => publishFileChanges(
         (relative) => guardedPath(guard, workspace, relative, createParents),
         changed.map(({ relative, before, after }) => ({ relative, before,
-          after: after && { data: after.data, mode: (before ?? after).stat.mode, metadata: before ? "current" : undefined } })),
+          after: after && {
+            data: after.data,
+            mode: (before ?? after).stat.mode,
+            metadata: before && process.platform !== "win32" ? "current" : undefined
+          } })),
         (relative, postimage) => {
           publish(relative, postimage);
           verified?.set(relative, postimage?.sha256 ?? null);

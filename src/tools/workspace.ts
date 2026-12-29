@@ -9,7 +9,7 @@ import { geminiGitChanges, geminiGitLog } from "../extensions/geminiWorkspace.js
 import type { PublishedSkills } from "../extensions/skillsCatalog.js";
 import { fileDigest, readFileImage } from "../fileImages.js";
 import { repoTree } from "../fsOps.js";
-import { gitLog, readGitReviewStatus } from "../gitOps.js";
+import { readGitLogStructured, readGitReviewStatus } from "../gitOps.js";
 import { WorkspaceError, type Workspace } from "../guard.js";
 import { pathRedactions, redactPathsInText } from "../pathLabels.js";
 import { readBoundedText } from "../readPreview.js";
@@ -501,9 +501,11 @@ export function registerWorkspaceTools(
             let logText: string | undefined;
             let logStructured: unknown;
             if (gitLogLimit !== undefined) {
-              const history = gitLog(config, workspace, gitLogLimit);
-              logText = history;
-              logStructured = { available: !history.startsWith("fatal:") && !history.startsWith("git unavailable"), text: history };
+              const history = readGitLogStructured(config, workspace, gitLogLimit);
+              logText = history.available
+                ? history.commits.map(commit => `${commit.hash} ${commit.date} ${commit.subject}`).join("\n") || "No commits."
+                : `Git history is unavailable for this workspace (${history.reason}).`;
+              logStructured = history;
             }
             return { statusText, logText, logStructured };
           }

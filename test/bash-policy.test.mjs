@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import { realpathSync } from 'node:fs';
@@ -207,7 +208,9 @@ test('bash-policy fails closed and enforces path and write boundaries', async ()
 test('CLI preserves existing OAuth state binding when attaching --bash-policy', async () => {
   const scratch = await mkdtemp(path.join(tmpdir(), 'fw-bash-policy-cli-'));
   const workspace = path.join(scratch, 'project');
-  const stateDir = path.join(scratch, 'state');
+  const stateDir = process.platform === 'win32'
+    ? path.join(process.env.LOCALAPPDATA, 'FutureWorker-BashPolicyTest-' + randomUUID())
+    : path.join(scratch, 'state');
   const cfgDir = path.join(scratch, 'cfg');
   const policyPath = path.join(cfgDir, 'bash-policy.json');
   const cli = fileURLToPath(new URL('../bin/future-worker.mjs', import.meta.url));
@@ -220,7 +223,7 @@ test('CLI preserves existing OAuth state binding when attaching --bash-policy', 
     const child = spawn(process.execPath, [
       cli, 'serve', '--workspace', workspace, '--origin', 'https://worker.example.test',
       '--port', String(port), '--state-dir', stateDir, '--write', ...extraArgs
-    ], { stdio: ['ignore', 'pipe', 'pipe'] });
+    ], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', chunk => { stdout += chunk.toString(); });
@@ -248,6 +251,7 @@ test('CLI preserves existing OAuth state binding when attaching --bash-policy', 
     await startCli([]);
     await startCli(['--bash-policy', policyPath]);
   } finally {
-    await rm(scratch, { recursive: true, force: true });
+    await rm(stateDir, { recursive: true, force: true, maxRetries: 3 });
+    await rm(scratch, { recursive: true, force: true, maxRetries: 3 });
   }
 });

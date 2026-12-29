@@ -6,9 +6,11 @@ import { resolveBashInvocation } from "./bashOps.js";
 import type { Workspace } from "./guard.js";
 import { isSubpath, normalizeRelPath, PathGuard } from "./guard.js";
 import {
-  captureGitOutput, collectReviewUntracked, formatGitReviewStatus, formatReviewDiff, gitReviewDiffBudget,
-  maxUntrackedCaptureBytes, reviewGitRecords, type GitReviewChange, type UntrackedMode
+  GIT_LOG_DATE, appendDeferredDiffNote, captureGitOutput, collectReviewUntracked, formatGitReviewStatus,
+  formatReviewDiff, gitReviewDiffBudget, isLowPriorityDiffPath, maxUntrackedCaptureBytes, reviewGitRecords,
+  type GitReviewChange, type UntrackedMode
 } from "./gitReview.js";
+import { pathRedactions, redactPathsInText } from "./pathLabels.js";
 import { redactSensitiveText } from "./redact.js";
 export type { UntrackedMode } from "./gitReview.js";
 
@@ -251,11 +253,37 @@ export async function readGitReviewDiff(
   const context = nearestGitContext(config, guard, workspace, filePath);
   const budget = gitReviewDiffBudget(config.maxOutputBytes);
   try {
+    const scope = reviewScope(context);
+    let diffPaths: string[] | undefined;
+    let deferredPaths: string[] = [];
+    if (!scope.length) {
+      const nameCapture = await runReviewGit(config, context, [
+        "diff", "--name-only", "-z", "--relative", "--no-ext-diff", "--no-textconv",
+        ...(staged ? ["--staged"] : [])
+      ], maxUntrackedCaptureBytes);
+      if (!nameCapture.truncated) {
+        const changedFiles = [...new Set(reviewGitRecords(nameCapture).filter((file) =>
+          Boolean(file) &&
+          !path.isAbsolute(file) &&
+          !file.split("/").some((part) => part === "" || part === "." || part === "..") &&
+          !guard.isBlockedRelativePath(file) &&
+          !guard.isBlockedRelativePath(file.toLowerCase())
+        ))];
+        const primary = changedFiles.filter((file) => !isLowPriorityDiffPath(file));
+        const deferred = primary.length > 0 ? changedFiles.filter((file) => isLowPriorityDiffPath(file)) : [];
+        const pathSpecBytes = primary.reduce((sum, file) => sum + Buffer.byteLength(file) + 1, 0);
+        if (deferred.length > 0 && pathSpecBytes <= 16 * 1024) {
+          diffPaths = primary;
+          deferredPaths = deferred;
+        }
+      }
+    }
     const capture = await runReviewGit(config, context, [
       "diff", "--no-color", "--no-ext-diff", "--no-textconv",
-      ...(staged ? ["--staged"] : []), ...reviewScope(context)
+      ...(staged ? ["--staged"] : []), ...(diffPaths ? ["--", ...diffPaths] : scope)
     ], budget);
-    return formatReviewDiff(capture, budget);
+    const formatted = formatReviewDiff(capture, budget);
+    return { ...formatted, diff: appendDeferredDiffNote(formatted.diff, deferredPaths) };
   } catch (error) {
     return { diff: "", truncated: false, error: redactSensitiveText(String(error instanceof Error ? error.message : error)) };
   }
@@ -356,6 +384,62 @@ export async function readGitReviewStatus(config: WorkspaceConfig, guard: PathGu
   const allUntracked = [...untrackedPaths, ...untrackedDirectories];
   const changedPaths = [...new Set([...tracked.map(({ file }) => file), ...allUntracked])];
   return { ...display, changedPaths, untrackedPaths: allUntracked, error };
+}
+
+const gitLogObjectId = /^[0-9a-f]{40}$/;
+const maxGitLogSubjectLength = 512;
+
+export interface StructuredGitLog {
+  available: boolean;
+  commits: Array<{ hash: string; date: string; subject: string }>;
+  reason?: "unavailable";
+}
+
+export function readGitLogStructured(config: WorkspaceConfig, workspace: Workspace, limit = 5): StructuredGitLog {
+  const count = Number.isInteger(limit) ? Math.max(1, Math.min(10, limit)) : 5;
+  const result = spawnSync(
+    gitExecutable(config),
+    gitArgs(config, [
+      "log", "--no-show-signature", "--no-decorate", "-z", `--max-count=${count}`,
+      "--format=%H%x00%cI%x00%s", "--"
+    ]),
+    {
+      cwd: workspace.root,
+      encoding: "buffer",
+      maxBuffer: 64 * 1024,
+      timeout: gitReviewTimeoutMs,
+      env: { ...gitEnv(config), LANG: "C", LC_ALL: "C" },
+      windowsHide: true
+    }
+  );
+  if (result.error) return { available: false, commits: [], reason: "unavailable" };
+  if (result.status !== 0) {
+    const stderr = (result.stderr?.toString("utf8") ?? "").toLowerCase();
+    if (stderr.includes("does not have any commits yet")) return { available: true, commits: [] };
+    return { available: false, commits: [], reason: "unavailable" };
+  }
+  const output = result.stdout ?? Buffer.alloc(0);
+  if (!output.length) return { available: true, commits: [] };
+  try {
+    const records = new TextDecoder("utf-8", { fatal: true }).decode(output).split("\0");
+    if (records.pop() !== "" || records.length > count * 3 || records.length % 3 !== 0) {
+      return { available: false, commits: [], reason: "unavailable" };
+    }
+    const paths = pathRedactions(config);
+    const commits: StructuredGitLog["commits"] = [];
+    for (let index = 0; index < records.length; index += 3) {
+      const [hash, date, rawSubject] = records.slice(index, index + 3);
+      if (!gitLogObjectId.test(hash) || !GIT_LOG_DATE.test(date)) {
+        return { available: false, commits: [], reason: "unavailable" };
+      }
+      const text = redactSensitiveText(rawSubject.replace(/[\x00-\x1f\x7f-\x9f]/g, " "));
+      const subject = [...redactPathsInText(text, paths)].slice(0, maxGitLogSubjectLength).join("");
+      commits.push({ hash, date, subject });
+    }
+    return { available: true, commits };
+  } catch {
+    return { available: false, commits: [], reason: "unavailable" };
+  }
 }
 
 export function gitLog(config: WorkspaceConfig, workspace: Workspace, maxCount = 8): string {

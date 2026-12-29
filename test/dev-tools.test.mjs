@@ -11,6 +11,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { startBackend } from '../dist/http.js';
 import { createFutureWorkerServer } from '../dist/mcp.js';
 import { PathGuard } from '../dist/guard.js';
+import { readGitLogStructured, readGitReviewDiff } from '../dist/gitOps.js';
 import { classifyFileRole, isManifestFile } from '../dist/analysis/classify.js';
 import { searchWorkspaceStructured } from '../dist/analysis/index.js';
 
@@ -709,5 +710,79 @@ test('open_workspace compound context and search multi-query + include_sha256 su
     assert.equal(neither.isError, true);
     const symbolAndQueries = await call(client, 'search', { workspace_id, symbol: 'add', queries: ['add'] });
     assert.equal(symbolAndQueries.isError, true);
+  }, { inMemory: true });
+});
+
+test('git log accepts UTC Z commit dates and shared gitOps helpers prioritize lockfile diffs', async () => {
+  await withServer({ write: true }, async ({ client, root }) => {
+    const workspace_id = (await call(client, 'list_workspaces')).structuredContent.available_roots[0].workspace_id;
+
+    // Author a commit explicitly in UTC so git %cI emits trailing 'Z'.
+    await writeFile(join(root, 'package-lock.json'), '{"lockfileVersion":3,"packages":{}}\n');
+    execFileSync('git', ['add', 'package-lock.json'], { cwd: root, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'UTC commit check'], {
+      cwd: root,
+      stdio: 'ignore',
+      env: { ...process.env, TZ: 'UTC', GIT_AUTHOR_DATE: '2026-12-29T00:00:00Z', GIT_COMMITTER_DATE: '2026-12-29T00:00:00Z' }
+    });
+
+    const gitRes = await call(client, 'git', { workspace_id, include: ['log'], limit: 2 });
+    assert.equal(gitRes.isError, undefined, gitRes.content[0].text);
+    assert.equal(gitRes.structuredContent.log.available, true);
+    assert.equal(gitRes.structuredContent.log.commits[0].subject, 'UTC commit check');
+    assert.match(gitRes.structuredContent.log.commits[0].date, /Z$/);
+
+    const opened = await call(client, 'open_workspace', { workspace_id, include_git_log: 2, include_tree: false });
+    assert.equal(opened.isError, undefined, opened.content[0].text);
+    assert.equal(opened.structuredContent.git_log.available, true);
+    assert.equal(opened.structuredContent.git_log.commits[0].subject, 'UTC commit check');
+
+    // Directly exercise Windows-shared gitOps helpers on all platforms.
+    await writeFile(join(root, 'package-lock.json'), '{"lockfileVersion":3,"packages":{"demo":{"version":"2.0.0"}}}\n');
+    await writeFile(join(root, 'src', 'math.ts'), 'export function add(a: number, b: number) {\n  return a + b + 99;\n}\n');
+    const config = {
+      root,
+      allowedRoots: [root],
+      blockedGlobs: [],
+      maxOutputBytes: 64 * 1024,
+      maxReadBytes: 64 * 1024,
+      maxWriteBytes: 64 * 1024,
+      bashMode: 'off',
+      writeMode: 'off',
+      geminiProfile: true,
+      exposeAbsolutePaths: false
+    };
+    const workspace = { id: workspace_id, name: 'app', root };
+    const guard = new PathGuard(config);
+
+    const structuredLog = readGitLogStructured(config, workspace, 2);
+    assert.equal(structuredLog.available, true);
+    assert.equal(structuredLog.commits.length, 2);
+    assert.equal(structuredLog.commits[0].subject, 'UTC commit check');
+    assert.match(structuredLog.commits[0].date, /Z$/);
+    assert.equal(structuredLog.commits[1].subject, 'Initial commit');
+
+    // Non-git directory returns unavailable cleanly; empty git repo returns available with 0 commits.
+    const emptyRepo = join(root, '..', 'empty-git-repo');
+    const nonGitDir = join(root, '..', 'plain-dir');
+    await mkdir(emptyRepo);
+    await mkdir(nonGitDir);
+    execFileSync('git', ['init', '-b', 'main'], { cwd: emptyRepo, stdio: 'ignore' });
+    const emptyLog = readGitLogStructured({ ...config, root: emptyRepo, allowedRoots: [emptyRepo] }, { id: 'empty', name: 'empty', root: emptyRepo }, 5);
+    assert.deepEqual(emptyLog, { available: true, commits: [] });
+    const nonGitLog = readGitLogStructured({ ...config, root: nonGitDir, allowedRoots: [nonGitDir] }, { id: 'plain', name: 'plain', root: nonGitDir }, 5);
+    assert.equal(nonGitLog.available, false);
+    assert.deepEqual(nonGitLog.commits, []);
+
+    const diffRes = await readGitReviewDiff(config, guard, workspace);
+    assert.equal(diffRes.error, undefined);
+    assert.match(diffRes.diff, /return a \+ b \+ 99;/);
+    assert.match(diffRes.diff, /Deferred low-priority diff previews \(1\): package-lock\.json/);
+    assert.equal(diffRes.diff.includes('"version":"2.0.0"'), false);
+
+    const explicitLock = await readGitReviewDiff(config, guard, workspace, 'package-lock.json');
+    assert.equal(explicitLock.error, undefined);
+    assert.match(explicitLock.diff, /"version":"2\.0\.0"/);
+    assert.equal(explicitLock.diff.includes('Deferred low-priority diff previews'), false);
   }, { inMemory: true });
 });

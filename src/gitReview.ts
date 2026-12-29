@@ -17,8 +17,24 @@ export interface CapturedGitOutput {
 const maxUntrackedFiles = 5_000;
 const maxReviewStatusBytes = 30_000;
 const statusMarker = "[Additional tracked changes omitted]";
+const LOW_PRIORITY_DIFF_PATH = /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|Cargo\.lock|poetry\.lock|uv\.lock|composer\.lock|Gemfile\.lock|Podfile\.lock|go\.sum)$|\.(?:min\.(?:js|css)|map)$/i;
 
+export const GIT_LOG_DATE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})$/;
 export const maxUntrackedCaptureBytes = 1_000_000;
+
+export function isLowPriorityDiffPath(file: string): boolean {
+  return LOW_PRIORITY_DIFF_PATH.test(file);
+}
+
+export function appendDeferredDiffNote(diff: string, deferredPaths: readonly string[]): string {
+  if (!deferredPaths.length) return diff;
+  const sanitized = deferredPaths
+    .slice(0, 8)
+    .map((file) => redactSensitiveText(file.replace(/[\x00-\x1f\x7f-\x9f]/g, " ")));
+  const listed = sanitized.join(", ") + (deferredPaths.length > 8 ? `, +${deferredPaths.length - 8} more` : "");
+  const note = `[Deferred low-priority diff previews (${deferredPaths.length}): ${listed}. Pass path="<file>" to inspect.]`;
+  return diff ? `${diff}\n\n${note}` : note;
+}
 
 export function gitReviewStatusBudget(maxOutputBytes: number): number {
   return Math.min(maxReviewStatusBytes, Math.floor(maxOutputBytes / 3));

@@ -42,6 +42,7 @@ It does not replace `AGENTS.md`, current docs, intelligence manifests, or live c
 
 ## Concepts And Projects
 
+- [Active stabilization, cleanup & setup UX plan](../../docs/plans/hardening-cleanup-ux-plan.ko.md)
 - [Completed MCP architecture refactor plan](../../docs/plans/sleek-mcp-architecture.ko.md)
 - [Visual QA example workspace](../../examples/visual-qa/README.md)
 
