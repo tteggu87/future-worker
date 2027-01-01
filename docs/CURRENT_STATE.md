@@ -1,7 +1,7 @@
 ---
 status: Active
 source_of_truth: Yes
-last_updated: 2026-12-29
+last_updated: 2027-01-01
 superseded_by: N/A
 ---
 
@@ -11,7 +11,7 @@ superseded_by: N/A
 
 - `bin/future-worker.mjs` (`npm start` / `node bin/future-worker.mjs`): primary CLI supporting `setup`, `serve`, `enroll`, and `visual-qa-init`.
 - `Future Worker.command` / `Future Worker.bat`: OS launcher wrappers for macOS and Windows.
-- `src/http.ts` -> `dist/http.js`: local HTTP + MCP transport server behind OAuth gateway and optional Tailscale Funnel ingress.
+- `src/http.ts` -> `dist/http.js`: local HTTP + MCP transport server behind OAuth gateway and optional Tailscale Funnel or reverse-proxy ingress (`HTTP_SERVER_TIMEOUTS`: `keepAliveTimeout: 120_000`, `headersTimeout: 125_000`, `requestTimeout: 135_000`, shared with `bin/future-worker.mjs`).
 - `src/mcp.ts` -> `dist/mcp.js`: MCP server wiring workspace tools, published skills, checkpoints, and visual QA.
 
 ## Runtime Shape
@@ -24,7 +24,7 @@ superseded_by: N/A
   - `src/extensions/`: stateful extensions decomposed into one-way DAGs, including published skills catalog (`skillsCatalog.ts`/`skillsFrontmatter.ts`/`skillsMatcher.ts`), protected mutation checkpoints (`checkpoint.ts`/`checkpointMetadata.ts`), async job queue (`geminiJobQueue.ts`/`geminiJobRecovery.ts`), VM runner (`geminiJobs.ts`/`geminiVmProtocol.ts`), Codex debate runner (`geminiDebateRunner.ts`/`geminiDebatePrompt.ts`), and git publication (`gitPublication.ts`).
   - `src/analysis/`: repository structure, manifest classification (`classify.ts`), importance ranking (`rank.ts`), symbol extraction, dependency graph, and impact analysis.
   - `src/visualQa/`: screenshot capture adapters (`builtinWebAdapter.ts`/`builtinWebServer.ts`), WebP overview/diff generation, and Google Drive publisher (`drivePublisher.ts`).
-- `test/` and `gateway/*.test.mjs`: Node built-in test runner (`npm test` -> `npm run build && node --test`, 99 tests), including `test/guarded-ripgrep.test.mjs`, `test/bash-jobs.test.mjs`, `test/builtin-web-adapter.test.mjs`, `test/codex-tasks-and-git-publish.test.mjs`, `test/debate-runner.test.mjs`, `test/drive-publisher.test.mjs`, and `test/setup.test.mjs`.
+- `test/` and `gateway/*.test.mjs`: Node built-in test runner (`npm test` -> `npm run build && node --test`, 101 tests), including `test/guarded-ripgrep.test.mjs`, `test/bash-jobs.test.mjs`, `test/builtin-web-adapter.test.mjs`, `test/codex-tasks-and-git-publish.test.mjs`, `test/debate-runner.test.mjs`, `test/drive-publisher.test.mjs`, `test/healthz-diagnostics.test.mjs`, and `test/setup.test.mjs`.
 
 ## Current Truth
 

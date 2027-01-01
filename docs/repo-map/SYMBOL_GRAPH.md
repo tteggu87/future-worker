@@ -1,7 +1,7 @@
 ---
 status: Active
 source_of_truth: No
-last_updated: 2026-12-29
+last_updated: 2027-01-01
 superseded_by: N/A
 ---
 
@@ -14,6 +14,7 @@ Use codegraph, LSP, AST-aware search, or targeted `rg` results as evidence.
 
 | Symbol | Role | Called By | Calls | Change Risk |
 | --- | --- | --- | --- | --- |
+| `src/http.ts:HTTP_SERVER_TIMEOUTS` | Single reverse-proxy-safe HTTP listener timeout contract (`keepAliveTimeout: 120_000`, `headersTimeout: 125_000`, `requestTimeout: 135_000`). | `src/http.ts:startBackend`, `bin/future-worker.mjs:startRuntime` | `node:http.createServer` | medium |
 | `src/tools/status.ts:registerStatusTool` | Registers read-only status kinds for active backends and notes the `get_codex_debate` boundary when Codex debate is enabled. | `createFutureWorkerServer` | `listCheckpointsResult`, `latestVisualQaResult`, `listVisualQaPresetsResult`, `createWorkspaceJobReaders` | high |
 | `src/tools/debate.ts:registerGeminiDebateTools` | Registers `codex_debate`, `get_codex_debate`, and `cancel_codex_debate` with default `wait_ms` up to `debate.waitLimit` (45s) unless `wait_ms=0`. | `createFutureWorkerServer` | `waitMilliseconds`, `GeminiCodexDebate.submit`, `GeminiCodexDebate.wait`, `GeminiCodexDebate.get`, `GeminiCodexDebate.cancel` | medium |
 | `src/tools/geminiJobs.ts:createWorkspaceJobReaders` | Shared job list and lookup with workspace permission and wait limits across Visual QA, VM, Codex task, and async Bash backends. | `registerStatusTool`, `registerWorkspaceJobTool` | Visual QA, VM job, Codex task, and `BashJobManager` backends | high |

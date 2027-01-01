@@ -31,6 +31,12 @@ export type StartBackendOptions = BaseOptions & {
   onClose?: () => Promise<void> | void;
 };
 
+export const HTTP_SERVER_TIMEOUTS = {
+  keepAliveTimeout: 120_000,
+  headersTimeout: 125_000,
+  requestTimeout: 135_000
+} as const;
+
 function rpcError(res: Response, status: number, code: number, message: string): void {
   res.status(status).json({ jsonrpc: "2.0", id: null, error: { code, message } });
 }
@@ -249,7 +255,7 @@ export async function startBackend({
     rpcError(res, 500, -32603, "Internal server error");
   });
 
-  const listener = createServer({ keepAliveTimeout: 70_000, headersTimeout: 75_000, requestTimeout: 135_000 }, app);
+  const listener = createServer(HTTP_SERVER_TIMEOUTS, app);
   listener.listen(0, "127.0.0.1");
   try {
     await once(listener, "listening");

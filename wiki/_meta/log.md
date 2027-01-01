@@ -12,6 +12,13 @@ This page preserves working context; it is not canonical runtime truth.
 
 ## Entries
 
+### 2027-01-01 - Reverse-proxy HTTP Keep-Alive alignment (`HTTP_SERVER_TIMEOUTS`) and Cloudflare single-ingress operational cutover
+
+- Updated: `src/http.ts`, `bin/future-worker.mjs`, `test/healthz-diagnostics.test.mjs`, [completed plan](../../docs/plans/cloudflare-single-ingress-plan.ko.md), [plans index](../../docs/plans/README.md), [current state](../../docs/CURRENT_STATE.md), [entrypoints](../../docs/repo-map/ENTRYPOINTS.md), and [impact summary](../../docs/IMPACT_SUMMARY.md).
+- Summary: Extracted and raised `HTTP_SERVER_TIMEOUTS` (`keepAliveTimeout: 120_000`, `headersTimeout: 125_000`, `requestTimeout: 135_000`) in `src/http.ts` and shared it with `bin/future-worker.mjs` so idle sockets outlive common 90s reverse-proxy keep-alives; synchronized `FutureWorker-Aside/runtime`, switched `~/.cloudflared/config.yml` to `protocol: http2`, cut over `FutureWorker-Aside` to a single Cloudflare LaunchAgent (`local.futureworker.aside.cf` on `:8800`, `https://fw.tteggu.cc/mcp`), and archived legacy Tailscale/duplicate CF files.
+- Evidence: `rm -rf dist && TZ=UTC npm test` passed **101/101** on macOS arm64 (Node.js v24.14.1); `manage.mjs status` reported `ok: true, running: true, registered: true, url: "https://fw.tteggu.cc/mcp"`; `repo_docs.py drift` returned 0 items and `repo_docs.py gate --gear full --finalize` / `--verify-finalized` passed with 0 errors and 0 warnings.
+- Next check: Monitor long-lived `cloudflared` HTTP/2 stability and confirm GitHub Actions macOS + Windows CI green after push.
+
 ### 2026-12-29 - Post-review cleanup: retire dead validationPresets.ts, relocate loadVisualProfile to profileStore.ts, and clean leftovers
 
 - Updated: `src/profileStore.ts`, `src/validationPresets.ts` (removed), `src/visualQa/{runner,driveRclone}.ts`, `src/compat.ts`, `src/guardedRipgrep.ts`, `test/visual-qa-full.test.mjs`, [symbol graph](../../docs/repo-map/SYMBOL_GRAPH.md), and [impact summary](../../docs/IMPACT_SUMMARY.md).

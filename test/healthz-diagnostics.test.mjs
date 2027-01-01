@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { startBackend } from "../dist/http.js";
+import { HTTP_SERVER_TIMEOUTS, startBackend } from "../dist/http.js";
 
 function makeTempDir(prefix) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -58,4 +58,10 @@ test("/healthz requires bearer auth, reports multi-workspace capabilities, and w
     fs.rmSync(ws2, { recursive: true, force: true });
     fs.rmSync(diagDir, { recursive: true, force: true });
   }
+});
+
+test("HTTP_SERVER_TIMEOUTS keeps idle sockets alive longer than common 90s reverse-proxy keep-alives", () => {
+  assert.ok(HTTP_SERVER_TIMEOUTS.keepAliveTimeout >= 120_000);
+  assert.ok(HTTP_SERVER_TIMEOUTS.headersTimeout > HTTP_SERVER_TIMEOUTS.keepAliveTimeout);
+  assert.ok(HTTP_SERVER_TIMEOUTS.requestTimeout > HTTP_SERVER_TIMEOUTS.headersTimeout);
 });

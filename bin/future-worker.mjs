@@ -237,7 +237,7 @@ async function startRuntime({ values, signal }) {
     ...(values['execution-config'] && { execution: digestPrivateFile(values['execution-config']) }),
     ...(allowGuestCommand && { allowGuestCommand: true })
   };
-  const [{ startBackend }, { createGeminiGateway }] = await Promise.all([
+  const [{ startBackend, HTTP_SERVER_TIMEOUTS }, { createGeminiGateway }] = await Promise.all([
     import('../dist/http.js'), import('../gateway/gemini.mjs')
   ]);
   const lease = acquireServerLease(privateState);
@@ -268,7 +268,7 @@ async function startRuntime({ values, signal }) {
     });
     gateway = createGeminiGateway({ origin, stateDir, upstreamPort: backend.port, upstreamToken: backend.token, privateState });
     let ready = false;
-    listener = createServer({ keepAliveTimeout: 70_000, headersTimeout: 75_000, requestTimeout: 135_000 }, (req, res) => {
+    listener = createServer(HTTP_SERVER_TIMEOUTS, (req, res) => {
       if (!ready) return res.writeHead(503, { 'Retry-After': '1' }).end();
       gateway.app(req, res);
     });
